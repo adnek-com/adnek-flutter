@@ -91,6 +91,36 @@ void main() {
     expect(e.containsKey('consent'), isFalse);
   });
 
+  test('every event has a random UUID v4 eid, stored with it and unchanged on retries', () async {
+    final uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
+    final prefs = await SharedPreferences.getInstance();
+    var attempts = 0;
+    final eids = <List<Object?>>[];
+    final a = Adnek.withDependencies(
+      const AdnekConfig(endpoint: 'https://a.example', siteId: 7),
+      client: MockClient((req) async {
+        eids.add([for (final e in jsonDecode(req.body) as List<dynamic>) e['eid']]);
+        return http.Response('', ++attempts == 1 ? 503 : 202); // the first attempt fails
+      }),
+      prefs: prefs,
+      context: ctx,
+      now: () => now,
+      observeLifecycle: false,
+    );
+    addTearDown(a.dispose);
+    await a.start();
+    a
+      ..trackEvent('one')
+      ..trackEvent('two');
+    final queued = prefs.getStringList('adnek.queue')!.map((s) => jsonDecode(s)['eid']).toList();
+    expect(queued, everyElement(matches(uuid)));
+    expect(queued.toSet().length, 2);
+    await a.flush(); // 503
+    await a.flush(); // retry
+    expect(eids, [queued, queued]);
+    expect(Adnek.uuid4(), isNot(Adnek.uuid4()));
+  });
+
   test('events carry the current screen URL; explicit paths are slugged', () async {
     final a = await start();
     a
@@ -301,9 +331,8 @@ void main() {
         items: [const AdnekItem(sku: 'MUG-01', price: 14.9, quantity: 2)],
       );
     await a.flush();
-    Map<String, dynamic> strip(Map<String, dynamic> e) =>
-        Map.of(e)
-          ..removeWhere((k, _) => const {'site', 'url', 'ts', 'sent', 'vid', 'app', 'screen', 'lang'}.contains(k));
+    Map<String, dynamic> strip(Map<String, dynamic> e) => Map.of(e)
+      ..removeWhere((k, _) => const {'site', 'url', 'ts', 'sent', 'eid', 'vid', 'app', 'screen', 'lang'}.contains(k));
     const line = {'sku': 'MUG-01', 'price': 14.9, 'quantity': 2};
     expect(sent.map(strip).toList(), [
       {'type': 'event', 'name': 'goal:3', 'value': 10},

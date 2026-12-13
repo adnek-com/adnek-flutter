@@ -13,3 +13,5 @@ First release (wire protocol v1).
 - Persistent offline queue (1000 events, 24 h), batching, retries with backoff, `flush`, `debug`, `dryRun`.
 - Clock skew correction: every request carries `sent` (device time at sending), so the server corrects event times
   of devices with a wrong clock.
+- Idempotent retries: every event carries a random UUID v4 (`eid`), kept with the queued event.
+- `400` responses: only the events listed as invalid are dropped, the rest is resent at once.

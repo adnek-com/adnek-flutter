@@ -151,6 +151,41 @@ void main() {
     expect(queue.length, 0);
   });
 
+  test('400 with an invalid list drops exactly those events and resends the rest at once', () async {
+    fill(4);
+    final problem = jsonEncode({
+      'title': 'Invalid payload',
+      'invalid': [
+        {'index': 1, 'detail': 'event 1: bad'},
+        {'index': 3, 'detail': 'event 3: bad'},
+      ],
+    });
+    respond = (ids) async => ids.length == 4 ? http.Response(problem, 400) : http.Response('', 202);
+    await d.flush();
+    expect(requests, [
+      [0, 1, 2, 3],
+      [0, 2],
+    ]);
+    expect(queue.length, 0);
+  });
+
+  test('400 whose invalid list names no event of the batch falls back to one by one', () async {
+    fill(2);
+    final problem = jsonEncode({
+      'invalid': [
+        {'index': 7, 'detail': 'out of range'},
+      ],
+    });
+    respond = (ids) async => ids.length > 1 ? http.Response(problem, 400) : http.Response('', 202);
+    await d.flush();
+    expect(requests, [
+      [0, 1],
+      [0],
+      [1],
+    ]);
+    expect(queue.length, 0);
+  });
+
   test('400 for a single event drops it without a retry', () async {
     fill(1);
     respond = (_) async => http.Response('', 400);

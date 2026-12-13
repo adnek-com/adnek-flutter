@@ -447,6 +447,7 @@ class Adnek with WidgetsBindingObserver {
       'url': _screenUrl,
       ...f,
       'ts': ts,
+      'eid': uuid4(), // kept with the queued event: every retry sends the same id, the server stores it once
       'vid': visitorId,
       if (consent) 'consent': true,
       if (consent) 'uid': ?_userId,
@@ -486,6 +487,18 @@ class Adnek with WidgetsBindingObserver {
 
   static String _randomHex(Random r) =>
       List.generate(8, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+
+  static final _secure = Random.secure();
+
+  /// A random UUID v4 in canonical form (cryptographically random).
+  @visibleForTesting
+  static String uuid4() {
+    final b = List.generate(16, (_) => _secure.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40; // version 4
+    b[8] = (b[8] & 0x3f) | 0x80; // variant 10
+    final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+  }
 
   static Uri _eventUrl(String endpoint) {
     final u = Uri.tryParse(endpoint.trim());

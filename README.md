@@ -202,6 +202,8 @@ screen size, locale, SDK version, the client time, and a user agent of the form
 - **`202` but no data.** The event was filtered on purpose: the app id (`app://<app id>/…`) is not one of the site's
   hosts (set `appId` in `AdnekConfig` if your iOS and Android ids differ from what adnek knows), or the site's
   exclusion lists matched.
+- **An event counted twice.** Each event carries a random id (`eid`), so a retry after a timeout is stored once. In
+  cookieless mode the visitor id changes at the site's midnight, so a retry that crosses it can count twice.
 - **Misuse warnings.** Invalid calls (empty names, bad amounts, non-http links) are always logged with level warning.
 
 ## Licence
