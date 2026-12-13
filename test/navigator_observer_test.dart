@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:adnek_flutter/adnek_flutter.dart';
 import 'package:adnek_flutter/src/context.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -34,18 +34,24 @@ void main() {
     return [for (final e in sent) e['title'] as String?];
   }
 
-  Widget app(NavigatorObserver observer) => MaterialApp(
+  // Widgets only (no Material), so the test runs unchanged before and after Material moved to package:material_ui.
+  Widget button(String label, VoidCallback onTap) => GestureDetector(onTap: onTap, child: Text(label));
+
+  Widget app(NavigatorObserver observer) => WidgetsApp(
+    color: const Color(0xFF000000),
     navigatorObservers: [observer],
     initialRoute: '/',
+    pageRouteBuilder: <T>(RouteSettings settings, WidgetBuilder builder) =>
+        PageRouteBuilder<T>(settings: settings, pageBuilder: (c, _, _) => builder(c)),
     routes: {
-      '/': (c) => TextButton(onPressed: () => Navigator.pushNamed(c, '/detail'), child: const Text('home')),
-      '/detail': (c) => TextButton(
-        onPressed: () => showDialog<void>(
+      '/': (c) => button('home', () => Navigator.pushNamed(c, '/detail')),
+      '/detail': (c) => button(
+        'detail',
+        () => showGeneralDialog<void>(
           context: c,
           routeSettings: const RouteSettings(name: 'Confirm'),
-          builder: (c) => TextButton(onPressed: () => Navigator.pop(c), child: const Text('close')),
+          pageBuilder: (c, _, _) => button('close', () => Navigator.pop(c)),
         ),
-        child: const Text('detail'),
       ),
     },
   );

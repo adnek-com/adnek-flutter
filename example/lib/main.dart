@@ -1,5 +1,8 @@
 // Example app for adnek_flutter. Add platform folders with `flutter create .` in this directory, then `flutter run`.
 import 'package:adnek_flutter/adnek_flutter.dart';
+// material.dart works on every supported Flutter (>= 3.32); it is deprecated from 3.47 in favour of
+// package:material_ui. Switch the example once the minimum Flutter is 3.47.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 Future<void> main() async {

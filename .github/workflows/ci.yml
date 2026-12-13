@@ -10,12 +10,18 @@ permissions:
 
 jobs:
   check:
+    # The oldest Flutter the package supports (pubspec) and the current stable.
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter: ['3.32.x', 'any']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ matrix.flutter }}
           cache: true
       - run: flutter pub get
       - run: flutter pub get
