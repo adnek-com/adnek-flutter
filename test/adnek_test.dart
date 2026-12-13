@@ -302,7 +302,8 @@ void main() {
       );
     await a.flush();
     Map<String, dynamic> strip(Map<String, dynamic> e) =>
-        Map.of(e)..removeWhere((k, _) => const {'site', 'url', 'ts', 'vid', 'app', 'screen', 'lang'}.contains(k));
+        Map.of(e)
+          ..removeWhere((k, _) => const {'site', 'url', 'ts', 'sent', 'vid', 'app', 'screen', 'lang'}.contains(k));
     const line = {'sku': 'MUG-01', 'price': 14.9, 'quantity': 2};
     expect(sent.map(strip).toList(), [
       {'type': 'event', 'name': 'goal:3', 'value': 10},

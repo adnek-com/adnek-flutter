@@ -25,6 +25,7 @@ void main() {
   var now = DateTime.utc(2026, 12, 13, 12);
   late EventQueue queue;
   late List<List<int>> requests; // event ids per request
+  late List<Set<Object?>> sents; // distinct `sent` values per request
   late Future<http.Response> Function(List<int> ids) respond;
   late Dispatcher d;
 
@@ -33,9 +34,11 @@ void main() {
   Dispatcher make({double jitter = 1}) => Dispatcher(
     queue: queue,
     client: MockClient((req) {
-      final ids = [for (final e in jsonDecode(req.body) as List<dynamic>) (e as Map<String, dynamic>)['i'] as int];
-      requests.add(ids);
-      return respond(ids);
+      final events = (jsonDecode(req.body) as List<dynamic>).cast<Map<String, dynamic>>();
+      requests.add([for (final e in events) e['i'] as int]);
+      sents.add({for (final e in events) e['sent']});
+      now = now.add(const Duration(milliseconds: 1)); // the next attempt happens later
+      return respond(requests.last);
     }),
     url: Uri.parse('https://a.example/api/event'),
     headers: const {},
@@ -49,6 +52,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     queue = EventQueue(await SharedPreferences.getInstance());
     requests = [];
+    sents = [];
     now = DateTime.utc(2026, 12, 13, 12);
     d = make();
   });
@@ -59,6 +63,25 @@ void main() {
       queue.add(ev(i));
     }
   }
+
+  test('every attempt carries a fresh `sent` (device clock), one value per request, never queued', () async {
+    fill(4);
+    final start = now.millisecondsSinceEpoch;
+    respond = (ids) async => http.Response('', ids.length > 1 ? 413 : 202); // split: several attempts
+    await d.flush();
+    expect(requests.length, 7);
+    expect(sents.every((s) => s.length == 1), isTrue, reason: 'identical across one request');
+    final values = [for (final s in sents) s.single as int];
+    expect(values.toSet().length, values.length, reason: 'fresh per attempt');
+    expect(values.first, start);
+
+    queue.add(ev(9));
+    respond = (_) async => http.Response('', 503);
+    await d.flush();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList(EventQueue.key)!.single, isNot(contains('"sent"')));
+    expect(queue.items.single, isNot(contains('"sent"')));
+  });
 
   test('202 empties the queue in batches of 50', () async {
     fill(120);

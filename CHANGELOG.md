@@ -11,3 +11,5 @@ First release (wire protocol v1).
 - Exceptions and crash capture (`trackException`, `Adnek.captureErrors`), with e-mail and number scrubbing.
 - Cookieless by default; consent, opt-out and user id.
 - Persistent offline queue (1000 events, 24 h), batching, retries with backoff, `flush`, `debug`, `dryRun`.
+- Clock skew correction: every request carries `sent` (device time at sending), so the server corrects event times
+  of devices with a wrong clock.

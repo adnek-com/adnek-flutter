@@ -33,7 +33,9 @@ class EventQueue {
     _save();
   }
 
-  /// The oldest events that fit one request: at most 50 events and [maxBatchBytes] bytes. Drops stale events first.
+  /// The oldest events that fit one request: at most 50 events and [maxBatchBytes] bytes. Drops stale events first;
+  /// [now] must be the device clock that wrote `ts`, so a wrong device clock does not expire events (the collector
+  /// corrects the clock with `sent`).
   List<String> batch(DateTime now) {
     final cutoff = now.subtract(maxAge).millisecondsSinceEpoch;
     // ponytail: decodes every queued event per send (<= 1000, at most every few seconds); keep ts beside the

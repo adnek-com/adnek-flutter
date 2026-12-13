@@ -95,7 +95,11 @@ class Dispatcher {
 
   Future<http.Response?> _post(List<String> batch) async {
     try {
-      final body = '[${batch.map(prepare).join(',')}]';
+      // `sent`: the device clock at this attempt (fresh per attempt, never queued). The collector shifts each `ts` by
+      // server time − sent, so a wrong device clock does not misdate or drop events. Queued events are JSON objects
+      // written by the SDK ("{...}"), so the field is put in front without re-encoding.
+      final sent = _now().millisecondsSinceEpoch;
+      final body = '[${batch.map((e) => '{"sent":$sent,${prepare(e).substring(1)}').join(',')}]';
       final res = await client.post(url, headers: headers, body: body).timeout(timeout);
       log('POST ${batch.length} event(s): ${res.statusCode}');
       return res;

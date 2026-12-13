@@ -44,7 +44,8 @@ Adnek.instance.trackEvent('signup', props: {'plan': 'pro'});
 builds `http://localhost`, `http://127.0.0.1` and `http://10.0.2.2` (Android emulator) are allowed too.
 
 Events are queued on the device and sent in batches: every 30 seconds, as soon as 20 are waiting, and when the app goes
-to the background.
+to the background. Each request also carries the device time at sending (`sent`), so adnek corrects the event times
+of devices whose clock is wrong.
 
 ## Screens
 
@@ -199,9 +200,8 @@ screen size, locale, SDK version, the client time, and a user agent of the form
 - **Send now.** `await Adnek.instance.flush();` sends the queue immediately, e.g. before a test assertion.
 - **`400` in the log.** The site id is wrong or the site is not an app site.
 - **`202` but no data.** The event was filtered on purpose: the app id (`app://<app id>/…`) is not one of the site's
-  hosts (set `appId` in `AdnekConfig` if your iOS and Android ids differ from what adnek knows), the site's exclusion
-  lists matched, or the device clock is more than 24 hours behind (events carry the device time; adnek drops events
-  older than 24 hours).
+  hosts (set `appId` in `AdnekConfig` if your iOS and Android ids differ from what adnek knows), or the site's
+  exclusion lists matched.
 - **Misuse warnings.** Invalid calls (empty names, bad amounts, non-http links) are always logged with level warning.
 
 ## Licence

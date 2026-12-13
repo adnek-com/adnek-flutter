@@ -52,6 +52,12 @@ void main() {
     expect(q.length, 1);
   });
 
+  test('expiry uses the device clock that wrote ts, so a wrong clock keeps events', () async {
+    final clock1970 = DateTime.utc(1970, 1, 2);
+    final q = EventQueue(await SharedPreferences.getInstance())..add(ev(1, clock1970));
+    expect(q.batch(clock1970.add(const Duration(hours: 23))).length, 1);
+  });
+
   test('batch holds at most 50 events and stays under the body limit', () async {
     final q = EventQueue(await SharedPreferences.getInstance());
     for (var i = 0; i < 60; i++) {
