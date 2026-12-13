@@ -1,0 +1,171 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:adnek_flutter/src/dispatcher.dart';
+import 'package:adnek_flutter/src/queue.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Random whose nextDouble is fixed, so the jitter is predictable.
+class FixedRandom implements Random {
+  FixedRandom(this.value);
+  final double value;
+  @override
+  double nextDouble() => value;
+  @override
+  int nextInt(int max) => 0;
+  @override
+  bool nextBool() => false;
+}
+
+void main() {
+  var now = DateTime.utc(2026, 12, 13, 12);
+  late EventQueue queue;
+  late List<List<int>> requests; // event ids per request
+  late Future<http.Response> Function(List<int> ids) respond;
+  late Dispatcher d;
+
+  String ev(int i) => jsonEncode({'i': i, 'ts': now.millisecondsSinceEpoch});
+
+  Dispatcher make({double jitter = 1}) => Dispatcher(
+    queue: queue,
+    client: MockClient((req) {
+      final ids = [for (final e in jsonDecode(req.body) as List<dynamic>) (e as Map<String, dynamic>)['i'] as int];
+      requests.add(ids);
+      return respond(ids);
+    }),
+    url: Uri.parse('https://a.example/api/event'),
+    headers: const {},
+    prepare: (s) => s,
+    log: (_) {},
+    now: () => now,
+    random: FixedRandom(jitter),
+  );
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    queue = EventQueue(await SharedPreferences.getInstance());
+    requests = [];
+    now = DateTime.utc(2026, 12, 13, 12);
+    d = make();
+  });
+  tearDown(() => d.dispose());
+
+  void fill(int n) {
+    for (var i = 0; i < n; i++) {
+      queue.add(ev(i));
+    }
+  }
+
+  test('202 empties the queue in batches of 50', () async {
+    fill(120);
+    respond = (_) async => http.Response('', 202);
+    await d.flush();
+    expect(requests.map((r) => r.length), [50, 50, 20]);
+    expect(queue.length, 0);
+  });
+
+  test('5xx and network errors keep the queue and back off exponentially up to 5 min', () async {
+    fill(3);
+    respond = (_) async => http.Response('', 503);
+    final delays = <int>[];
+    for (var i = 0; i < 10; i++) {
+      await d.flush(force: true);
+      delays.add(d.blockedUntil!.difference(now).inSeconds);
+    }
+    expect(delays, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+    expect(queue.length, 3);
+
+    respond = (_) => Future.error(const SocketExceptionLike());
+    await d.flush(force: true);
+    expect(queue.length, 3);
+  });
+
+  test('jitter keeps the delay between half and the full backoff', () async {
+    d.dispose();
+    d = make(jitter: 0);
+    fill(1);
+    respond = (_) async => http.Response('', 500);
+    await d.flush();
+    expect(d.blockedUntil!.difference(now), const Duration(seconds: 1));
+  });
+
+  test('automatic sends wait for the backoff, forced ones do not; success resets it', () async {
+    fill(1);
+    respond = (_) async => http.Response('', 500);
+    await d.flush();
+    expect(requests.length, 1);
+    await d.flush();
+    expect(requests.length, 1, reason: 'still blocked');
+    now = now.add(const Duration(seconds: 3));
+    respond = (_) async => http.Response('', 202);
+    await d.flush();
+    expect(requests.length, 2);
+    expect(d.blockedUntil, isNull);
+  });
+
+  test('429 honours Retry-After', () async {
+    fill(1);
+    respond = (_) async => http.Response('', 429, headers: {'retry-after': '42'});
+    await d.flush();
+    expect(d.blockedUntil!.difference(now), const Duration(seconds: 42));
+    expect(queue.length, 1);
+  });
+
+  test('400 retries each event alone once and drops only the failing ones', () async {
+    fill(3);
+    respond = (ids) async => http.Response('', ids.length > 1 || ids.single == 1 ? 400 : 202);
+    await d.flush();
+    expect(requests, [
+      [0, 1, 2],
+      [0],
+      [1],
+      [2],
+    ]);
+    expect(queue.length, 0);
+  });
+
+  test('400 for a single event drops it without a retry', () async {
+    fill(1);
+    respond = (_) async => http.Response('', 400);
+    await d.flush();
+    expect(requests.length, 1);
+    expect(queue.length, 0);
+  });
+
+  test('413 splits the batch; a single event that is too large is dropped', () async {
+    fill(4);
+    respond = (ids) async => http.Response('', ids.length > 1 || ids.single == 3 ? 413 : 202);
+    await d.flush();
+    expect(requests, [
+      [0, 1, 2, 3],
+      [0, 1],
+      [0],
+      [1],
+      [2, 3],
+      [2],
+      [3],
+    ]);
+    expect(queue.length, 0);
+  });
+
+  test('only one request is in flight; concurrent flushes share it', () async {
+    fill(2);
+    final gate = Completer<http.Response>();
+    respond = (_) => gate.future;
+    final a = d.flush(), b = d.flush(force: true);
+    await pumpEventQueue();
+    expect(requests.length, 1);
+    gate.complete(http.Response('', 202));
+    await Future.wait([a, b]);
+    expect(requests.length, 1);
+    expect(queue.length, 0);
+  });
+}
+
+class SocketExceptionLike implements Exception {
+  const SocketExceptionLike();
+}

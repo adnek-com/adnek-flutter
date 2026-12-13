@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0
+
+First release (wire protocol v1).
+
+- Screen views (`trackScreen`, `AdnekNavigatorObserver` for Navigator and go_router), custom events, manual goals,
+  in-app search, outlinks, downloads, content impressions and interactions.
+- Ecommerce: product views, cart updates, orders.
+- Deep link campaigns (`trackDeepLink`), automatic `app_install` and `app_update`.
+- Exceptions and crash capture (`trackException`, `Adnek.captureErrors`), with e-mail and number scrubbing.
+- Cookieless by default; consent, opt-out and user id.
+- Persistent offline queue (1000 events, 24 h), batching, retries with backoff, `flush`, `debug`, `dryRun`.

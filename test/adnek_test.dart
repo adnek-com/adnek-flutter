@@ -1,0 +1,352 @@
+// Decoded JSON in assertions.
+// ignore_for_file: avoid_dynamic_calls
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:adnek_flutter/adnek_flutter.dart';
+import 'package:adnek_flutter/src/context.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const ctx = AppContext(
+  appId: 'com.example.shop',
+  version: '1.2.0',
+  build: '42',
+  platform: 'android',
+  os: 'Android',
+  osVersion: '15',
+  device: 'Pixel 8',
+  deviceType: 'mobile',
+  screen: '412x915',
+  lang: 'de-DE',
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late List<Map<String, dynamic>> sent;
+  late List<http.Request> requests;
+  final now = DateTime.utc(2026, 12, 13, 12);
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({'adnek.version': '1.2.0'}); // not a fresh install
+    sent = [];
+    requests = [];
+  });
+
+  Adnek make({AdnekConfig? config, AppContext context = ctx, required SharedPreferences prefs}) {
+    final a = Adnek.withDependencies(
+      config ?? const AdnekConfig(endpoint: 'https://a.example/', siteId: 7),
+      client: MockClient((req) async {
+        requests.add(req);
+        sent.addAll((jsonDecode(req.body) as List<dynamic>).cast<Map<String, dynamic>>());
+        return http.Response('', 202);
+      }),
+      prefs: prefs,
+      context: context,
+      now: () => now,
+      observeLifecycle: false,
+    );
+    addTearDown(a.dispose);
+    return a;
+  }
+
+  Future<Adnek> start({AdnekConfig? config, AppContext context = ctx}) async {
+    final a = make(config: config, context: context, prefs: await SharedPreferences.getInstance());
+    await a.start();
+    return a;
+  }
+
+  test('a screen view is a pageview of the app URL with the context fields', () async {
+    final a = await start();
+    a.trackScreen('Order History');
+    await a.flush();
+    expect(requests.single.url.toString(), 'https://a.example/api/event');
+    expect(
+      requests.single.headers['user-agent'],
+      'adnek-flutter/$sdkVersion (Android 15; Pixel 8) com.example.shop/1.2.0',
+    );
+    final e = sent.single;
+    expect(e['site'], 7);
+    expect(e['type'], 'pageview');
+    expect(e['url'], 'app://com.example.shop/order-history');
+    expect(e['title'], 'Order History');
+    expect(e['ts'], now.millisecondsSinceEpoch);
+    expect(e['screen'], '412x915');
+    expect(e['lang'], 'de-DE');
+    expect(e['app'], {
+      'version': '1.2.0',
+      'build': '42',
+      'platform': 'android',
+      'os': 'Android',
+      'os_version': '15',
+      'device': 'Pixel 8',
+      'device_type': 'mobile',
+      'sdk': 'flutter/$sdkVersion',
+    });
+    expect(e.containsKey('consent'), isFalse);
+  });
+
+  test('events carry the current screen URL; explicit paths are slugged', () async {
+    final a = await start();
+    a
+      ..trackScreen('Checkout', path: '/Checkout/Payment')
+      ..trackEvent('pay', value: 9.5, props: {'method': 'card', 'bad key': 1});
+    await a.flush();
+    expect(sent[1]['url'], 'app://com.example.shop/checkout/payment');
+    expect(sent[1]['name'], 'pay');
+    expect(sent[1]['value'], 9.5);
+    expect(sent[1]['props'], {'method': 'card'});
+  });
+
+  test('a deep link puts its campaign parameters on the next screen view only', () async {
+    final a = await start();
+    a
+      ..trackDeepLink(Uri.parse('shop://open/product/1?utm_source=news&utm_campaign=xmas&token=secret'))
+      ..trackScreen('Product')
+      ..trackScreen('Cart');
+    await a.flush();
+    expect(sent[0]['url'], 'app://com.example.shop/product?utm_source=news&utm_campaign=xmas');
+    expect(sent[1]['url'], 'app://com.example.shop/cart');
+  });
+
+  test('cookieless by default: per-launch vid in memory, nothing stored', () async {
+    final a = await start();
+    final prefs = await SharedPreferences.getInstance();
+    expect(a.hasConsent, isFalse);
+    expect(a.visitorId, matches(RegExp(r'^[0-9a-f]{16}$')));
+    expect(prefs.getString('adnek.vid'), isNull);
+    a
+      ..setUserId('customer-1')
+      ..trackEvent('x');
+    await a.flush();
+    expect(sent.single['vid'], a.visitorId);
+    expect(sent.single.containsKey('uid'), isFalse, reason: 'user id only with consent');
+
+    final b = await start();
+    expect(b.visitorId, isNot(a.visitorId), reason: 'new id per launch');
+  });
+
+  test('consent persists a random install id; revoking deletes it, also for queued events', () async {
+    final a = await start();
+    final launchVid = a.visitorId;
+    a
+      ..setConsent(true)
+      ..setUserId('customer-1')
+      ..trackEvent('with_consent');
+    final installId = a.visitorId;
+    expect(installId, isNot(launchVid));
+    expect((await SharedPreferences.getInstance()).getString('adnek.vid'), installId);
+    a.setConsent(false); // before the queued event is sent
+    expect((await SharedPreferences.getInstance()).getString('adnek.vid'), isNull);
+    await a.flush();
+    final e = sent.firstWhere((e) => e['name'] == 'with_consent');
+    expect(e['vid'], launchVid);
+    expect(e.containsKey('consent'), isFalse);
+    expect(e.containsKey('uid'), isFalse);
+
+    a
+      ..setConsent(true)
+      ..trackEvent('again');
+    await a.flush();
+    expect(sent.last['consent'], isTrue);
+    expect(sent.last['uid'], 'customer-1');
+    expect(sent.last['vid'], isNot(installId), reason: 'a revoked id is never reused');
+  });
+
+  test('a later launch keeps consent and the install id', () async {
+    SharedPreferences.setMockInitialValues({'adnek.version': '1.2.0', 'adnek.vid': '0123456789abcdef'});
+    final a = await start();
+    expect(a.hasConsent, isTrue);
+    expect(a.visitorId, '0123456789abcdef');
+  });
+
+  test('opt-out clears the queue, stops tracking and is persisted', () async {
+    final a = await start();
+    a
+      ..trackEvent('queued')
+      ..setOptOut(true)
+      ..trackEvent('ignored');
+    await a.flush();
+    expect(sent, isEmpty);
+    final b = await start();
+    expect(b.optedOut, isTrue);
+    b
+      ..setOptOut(false)
+      ..trackEvent('back');
+    await b.flush();
+    expect(sent.single['name'], 'back');
+  });
+
+  test('app_install on the first launch, app_update with the previous version', () async {
+    SharedPreferences.setMockInitialValues({});
+    var a = await start();
+    await a.flush();
+    expect(sent.single['type'], 'app_install');
+
+    sent.clear();
+    a = await start(); // same version: nothing
+    await a.flush();
+    expect(sent, isEmpty);
+
+    a = await start(
+      context: const AppContext(appId: 'com.example.shop', version: '1.3.0'),
+    );
+    await a.flush();
+    expect(sent.single['type'], 'app_update');
+    expect(sent.single['props'], {'prev_version': '1.2.0'});
+  });
+
+  test('calls before start are kept with their own time', () async {
+    final a = make(prefs: await SharedPreferences.getInstance())..trackEvent('early');
+    await a.start();
+    await a.flush();
+    expect(sent.single['name'], 'early');
+  });
+
+  test('exceptions: type, scrubbed message, fatal flag, bounded stack', () async {
+    final a = await start();
+    a.trackException(
+      StateError('login failed for jane@example.com, account 12345678'),
+      StackTrace.fromString('#0 main (file:///app/main.dart:10:5)\n' * 2000),
+      fatal: true,
+    );
+    await a.flush();
+    final e = sent.single;
+    expect(e['type'], 'exception');
+    expect(e['name'], 'StateError');
+    expect(e['props']['message'], 'Bad state: login failed for <email>, account <number>');
+    expect(e['props']['fatal'], '1');
+    expect(utf8.encode(e['stack'] as String).length, lessThanOrEqualTo(16 * 1024));
+  });
+
+  test('captureErrors reports and keeps the previous handlers', () async {
+    final a = await start();
+    Adnek.instance = a;
+    addTearDown(() => Adnek.instance = null);
+    final seen = <Object>[];
+    final oldFlutter = FlutterError.onError;
+    final oldPlatform = PlatformDispatcher.instance.onError;
+    FlutterError.onError = (d) => seen.add(d.exception);
+    PlatformDispatcher.instance.onError = (e, _) {
+      seen.add(e);
+      return true;
+    };
+    addTearDown(() {
+      FlutterError.onError = oldFlutter;
+      PlatformDispatcher.instance.onError = oldPlatform;
+    });
+
+    Adnek.captureErrors();
+    FlutterError.onError!(FlutterErrorDetails(exception: Exception('build')));
+    expect(PlatformDispatcher.instance.onError!(ArgumentError('async'), StackTrace.current), isTrue);
+    await a.flush();
+    expect(seen.length, 2);
+    expect(sent.map((e) => e['props']['fatal']), ['0', '1']);
+  });
+
+  test('invalid calls are dropped instead of failing a batch', () async {
+    final a = await start();
+    a
+      ..trackEvent('  ')
+      ..trackGoal(0)
+      ..trackOutlink('not a url')
+      ..trackSearch('')
+      ..trackProductView(const AdnekItem(sku: ''))
+      ..trackCartUpdate([const AdnekItem(sku: 'A', quantity: 0)], total: 1)
+      ..trackOrder(orderId: 'A-1', revenue: -1)
+      ..trackOrder(orderId: 'A-1', revenue: 1, currency: 'euro')
+      ..trackEvent('nan', value: double.nan);
+    await a.flush();
+    expect(sent.single['name'], 'nan');
+    expect(sent.single.containsKey('value'), isFalse);
+  });
+
+  test('goal, search, outlink, download, content and ecommerce use the collector fields', () async {
+    final a = await start();
+    a
+      ..trackGoal(3, revenue: 10)
+      ..trackSearch('red mug', category: 'Kitchen', count: 0)
+      ..trackOutlink('https://example.org/')
+      ..trackDownload('https://example.org/a.pdf')
+      ..trackContentImpression('Hero', piece: 'sale.png')
+      ..trackContentInteraction('Hero', target: 'https://example.org/sale')
+      ..trackProductView(const AdnekItem(sku: 'MUG-01', name: 'Mug', category: 'Kitchen', price: 14.9, quantity: 3))
+      ..trackCartUpdate([const AdnekItem(sku: 'MUG-01', price: 14.9, quantity: 2)], total: 29.8)
+      ..trackOrder(
+        orderId: 'A-1',
+        revenue: 34.7,
+        tax: 4.76,
+        currency: 'EUR',
+        items: [const AdnekItem(sku: 'MUG-01', price: 14.9, quantity: 2)],
+      );
+    await a.flush();
+    Map<String, dynamic> strip(Map<String, dynamic> e) =>
+        Map.of(e)..removeWhere((k, _) => const {'site', 'url', 'ts', 'vid', 'app', 'screen', 'lang'}.contains(k));
+    const line = {'sku': 'MUG-01', 'price': 14.9, 'quantity': 2};
+    expect(sent.map(strip).toList(), [
+      {'type': 'event', 'name': 'goal:3', 'value': 10},
+      {
+        'type': 'search',
+        'props': {'search': 'red mug', 'search_cat': 'Kitchen', 'search_count': '0'},
+      },
+      {'type': 'outlink', 'name': 'https://example.org/'},
+      {'type': 'download', 'name': 'https://example.org/a.pdf'},
+      {
+        'type': 'content_impression',
+        'props': {'content_name': 'Hero', 'content_piece': 'sale.png'},
+      },
+      {
+        'type': 'content_interaction',
+        'props': {'content_name': 'Hero', 'content_target': 'https://example.org/sale'},
+      },
+      {
+        'type': 'product_view',
+        'items': [
+          {'sku': 'MUG-01', 'name': 'Mug', 'category': 'Kitchen', 'price': 14.9},
+        ],
+      },
+      {
+        'type': 'cart_update',
+        'items': [line],
+        'revenue': 29.8,
+      },
+      {
+        'type': 'order',
+        'order_id': 'A-1',
+        'revenue': 34.7,
+        'tax': 4.76,
+        'currency': 'EUR',
+        'items': [line],
+      },
+    ]);
+  });
+
+  test('dry run sends nothing', () async {
+    final a = await start(config: const AdnekConfig(endpoint: 'https://a.example', siteId: 7, dryRun: true));
+    a.trackEvent('x');
+    await a.flush();
+    expect(requests, isEmpty);
+  });
+
+  test('the endpoint must be HTTPS except local hosts in debug', () {
+    Adnek create(String e) => Adnek.withDependencies(
+      AdnekConfig(endpoint: e, siteId: 1),
+      client: MockClient((_) async => http.Response('', 202)),
+    );
+    expect(() => create('http://analytics.example.com'), throwsArgumentError);
+    expect(() => create('ftp://x'), throwsArgumentError);
+    expect(() => create('not a url'), throwsArgumentError);
+    create('http://10.0.2.2:8080'); // tests run in debug mode
+    create('https://example.com/adnek/');
+  });
+
+  test('sdkVersion matches pubspec.yaml', () {
+    final version = RegExp(r'^version: (\S+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync())!;
+    expect(sdkVersion, version.group(1));
+  });
+}

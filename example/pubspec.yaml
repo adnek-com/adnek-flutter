@@ -1,0 +1,17 @@
+name: adnek_flutter_example
+description: Example app for adnek_flutter.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.8.0
+  flutter: ">=3.32.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  adnek_flutter:
+    path: ../
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
