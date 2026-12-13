@@ -397,6 +397,19 @@ void main() {
     expect((await SharedPreferences.getInstance()).getStringList('adnek.queue'), [old]);
   });
 
+  test('dry run writes nothing to storage: no version marker, install id or opt-out', () async {
+    SharedPreferences.setMockInitialValues({});
+    final a = await start(config: const AdnekConfig(endpoint: 'https://a.example', siteId: 7, dryRun: true));
+    a
+      ..setConsent(true)
+      ..setOptOut(true)
+      ..trackEvent('x')
+      ..didChangeAppLifecycleState(AppLifecycleState.paused);
+    await a.flush();
+    await Future<void>.delayed(Duration.zero);
+    expect((await SharedPreferences.getInstance()).getKeys(), isEmpty);
+  });
+
   test('failed storage writes are logged, never thrown, so captureErrors cannot loop', () async {
     final a = make(prefs: FailingPrefs());
     await a.start();

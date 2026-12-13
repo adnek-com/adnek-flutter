@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- `dryRun` writes nothing to storage (no version marker, install id or opt-out).
+
 ## 0.1.0
 
 First release (wire protocol v1).

@@ -520,6 +520,7 @@ class Adnek with WidgetsBindingObserver {
   }
 
   void _store(Future<bool> Function(SharedPreferences prefs) write) {
+    if (config.dryRun) return; // a dry run writes nothing
     if (_prefs case final p?) persist(() => write(p), _log);
   }
 
