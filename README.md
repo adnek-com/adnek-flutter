@@ -197,7 +197,8 @@ screen size, locale, SDK version, the client time, and a user agent of the form
 - **Send now.** `await Adnek.instance.flush();` sends the queue immediately, e.g. before a test assertion.
 - **`400` in the log.** The site id is wrong, the site is not an app site, or the app id (`app://<app id>/…`) is not
   one of the site's hosts. Set `appId` in `AdnekConfig` if your iOS and Android ids differ from what adnek knows.
-- **`202` but no data.** The event was filtered on purpose, e.g. by the site's exclusion lists.
+- **`202` but no data.** The event was filtered on purpose, e.g. by the site's exclusion lists, or the device clock
+  is more than 24 hours behind (events carry the device time; adnek drops events older than 24 hours).
 - **Misuse warnings.** Invalid calls (empty names, bad amounts, non-http links) are always logged with level warning.
 
 ## Licence
