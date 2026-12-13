@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flutter: ['3.32.x', 'any']
+        flutter: ['3.38.x', 'any']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

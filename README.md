@@ -6,6 +6,8 @@ Pure Dart: iOS, Android, web, macOS, Windows and Linux from one code base.
 
 ## Install
 
+Requires Flutter 3.38.1 or later (Dart 3.10). Works on iOS, Android, web, macOS, Windows and Linux.
+
 ```sh
 flutter pub add adnek_flutter
 ```

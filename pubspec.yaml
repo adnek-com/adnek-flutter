@@ -7,8 +7,8 @@ issue_tracker: https://github.com/adnek-com/adnek-flutter/issues
 topics: [analytics, privacy, tracking, crash-reporting, gdpr]
 
 environment:
-  sdk: ^3.8.0
-  flutter: ">=3.32.0"
+  sdk: ^3.10.0
+  flutter: ">=3.38.1"
 
 dependencies:
   device_info_plus: ^13.3.0
