@@ -54,6 +54,8 @@ void main() {
     expect(isHttpUrl('https://example.com/a.pdf'), isTrue);
     expect(isHttpUrl('mailto:a@b.c'), isFalse);
     expect(isHttpUrl('https://${'a' * maxUrl}.com'), isFalse);
+    expect(isHttpUrl('https://a.example/${'a' * 2000}'), isTrue);
+    expect(isHttpUrl('https://a.example/${'ü' * 1100}'), isFalse, reason: 'UTF-8 bytes count, like the collector');
     expect(isMoney(0), isTrue);
     expect(isMoney(-1), isFalse);
     expect(isMoney(double.nan), isFalse);

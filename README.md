@@ -23,6 +23,17 @@ dependencies:
 In adnek, add a site with the **App** profile and list your app id (iOS bundle id, Android package name) as its
 domain/hosts.
 
+The app id is the host of every screen URL (`app://<app id>/…`), and adnek drops events (still answering `202`) whose
+app id is not one of the site's hosts. Defaults per platform:
+
+| Platform | Default app id | What to do |
+|---|---|---|
+| iOS, Android, macOS | bundle id / package name | list it as the site's domain or an allowed host |
+| Web | the page's host (`Uri.base.host`, e.g. `shop.example.com`) | add that host under Settings › Privacy › Allowed hosts |
+| Windows, Linux | the Dart package name (e.g. `my_app`), not a real app id | set `appId` (the SDK logs a warning otherwise) |
+
+Set `AdnekConfig(appId: 'com.example.shop', …)` to use one id on every platform.
+
 ## Quick start
 
 ```dart
@@ -46,7 +57,8 @@ Adnek.instance.trackEvent('signup', props: {'plan': 'pro'});
 builds `http://localhost`, `http://127.0.0.1` and `http://10.0.2.2` (Android emulator) are allowed too.
 
 Events are queued on the device and sent in batches: every 30 seconds, as soon as 20 are waiting, and when the app goes
-to the background. Each request also carries the device time at sending (`sent`), so adnek corrects the event times
+to the background. If the device storage cannot be used (e.g. blocked in the browser), events are kept in memory for
+the launch instead. Each request also carries the device time at sending (`sent`), so adnek corrects the event times
 of devices whose clock is wrong.
 
 ## Screens
@@ -121,9 +133,25 @@ Pass the link that opened the app; the next screen view carries its `utm_*`, `mt
 is attributed to the campaign. Other parameters are not sent.
 
 ```dart
-// e.g. with app_links: appLinks.uriLinkStream.listen(Adnek.instance.trackDeepLink);
 Adnek.instance.trackDeepLink(Uri.parse('https://example.com/sale?utm_source=newsletter&utm_campaign=xmas'));
 ```
+
+Pass the link that launched the app **before `runApp`**: `AdnekNavigatorObserver` tracks the first route as soon as
+the app builds, and that first screen carries the campaign and the install. A link set later only reaches the next
+screen, and the install loses its campaign. With [app_links](https://pub.dev/packages/app_links):
+
+```dart
+Future<void> main() async {
+  await Adnek.init(const AdnekConfig(endpoint: 'https://analytics.example.com', siteId: 1));
+  final appLinks = AppLinks();
+  final initial = await appLinks.getInitialLink(); // the link that launched the app, if any
+  if (initial != null) Adnek.instance.trackDeepLink(initial);
+  appLinks.uriLinkStream.listen(Adnek.instance.trackDeepLink); // links opened while the app runs
+  runApp(const MyApp());
+}
+```
+
+A link with malformed percent-encoding is ignored (logged with `debug: true`).
 
 ## Installs and updates
 
@@ -144,7 +172,9 @@ try {
 
 `Adnek.captureErrors()` reports what you would otherwise only see in the console: errors the framework caught
 (`FlutterError.onError`, non-fatal) and uncaught errors (`PlatformDispatcher.instance.onError`, fatal). Existing
-handlers keep running, so it works next to other crash reporters. Fatal errors are sent at once.
+handlers keep running, so it works next to other crash reporters. Fatal errors are sent at once (unless the server
+asked the SDK to wait). At most 5 errors per type and minute are reported, and an error raised while reporting an
+error is not reported, so a failing error path cannot flood adnek.
 
 Errors from your own zones can be reported with `runZonedGuarded`:
 
@@ -170,13 +200,14 @@ privacy counsel).
 
 ```dart
 Adnek.instance.setConsent(true);   // user agreed: a random install id is stored and sent with `consent: true`
-Adnek.instance.setConsent(false);  // withdrawn: the install id is deleted, queued events lose it too
+Adnek.instance.setConsent(false);  // withdrawn: the install id is deleted and removed from queued events at once
 Adnek.instance.setOptOut(true);    // nothing is tracked or sent, the queue is deleted; persisted
 Adnek.instance.setUserId('customer-4711'); // only sent with consent; adnek stores a keyed hash, never the id
 ```
 
-Call `setUserId` after sign-in (and at app start when signed in), `setUserId(null)` after sign-out; it is held in
-memory only. The SDK never reads an advertising id, the IP address (the server anonymises it) or device identifiers.
+Call `setUserId` after sign-in (and at app start when signed in), `setUserId(null)` after sign-out. The SDK keeps it
+in memory and, with consent, in the queued events until they are sent (see below). The SDK never reads an advertising
+id, the IP address (the server anonymises it) or device identifiers.
 
 ### What is stored on the device
 
@@ -184,7 +215,7 @@ In shared_preferences (`adnek.*` keys):
 
 | Key | Content | When |
 |---|---|---|
-| `adnek.queue` | Events not sent yet (at most 1000 and about 2 MB; older than 24 h dropped) | always, until sent |
+| `adnek.queue` | Events not sent yet, exactly as they will be sent (at most 1000 and about 500 KB; older than 24 h dropped). With consent each event holds the install id (`vid`), `consent: true` and the user id (`uid`) as set by `setUserId`; without consent only the per-launch id. `setConsent(false)` rewrites the stored events at once: `uid` and `consent` removed, `vid` replaced by the per-launch id | always, until sent |
 | `adnek.version` | The app version of the last launch (install/update detection) | always |
 | `adnek.optout` | `true` after `setOptOut(true)` | after an opt-out choice |
 | `adnek.vid` | Random install id | only with consent |
@@ -202,8 +233,8 @@ screen size, locale, SDK version, the client time, and a user agent of the form
 - **Send now.** `await Adnek.instance.flush();` sends the queue immediately, e.g. before a test assertion.
 - **`400` in the log.** The site id is wrong or the site is not an app site.
 - **`202` but no data.** The event was filtered on purpose: the app id (`app://<app id>/…`) is not one of the site's
-  hosts (set `appId` in `AdnekConfig` if your iOS and Android ids differ from what adnek knows), or the site's
-  exclusion lists matched.
+  hosts (see the app id table under Install; on the web add the page's host, on Windows and Linux set `appId`), or
+  the site's exclusion lists matched.
 - **An event counted twice.** Each event carries a random id (`eid`), so a retry after a timeout is stored once. In
   cookieless mode the visitor id changes at the site's midnight, so a retry that crosses it can count twice.
 - **Misuse warnings.** Invalid calls (empty names, bad amounts, non-http links) are always logged with level warning.

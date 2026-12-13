@@ -44,26 +44,33 @@ class AppContext {
       if (v.isNotEmpty) k: clip(v, max),
   };
 
-  /// `adnek-flutter/0.1.0 (Android 15; Pixel 8) com.example.app/1.2.0`, printable ASCII only.
+  /// `adnek-flutter/0.1.0 (Android 15; Pixel 8) com.example.app/1.2.0`, printable ASCII only. Always has ` (`: the
+  /// collector's bot check reads only the part before it.
   String get userAgent {
     String a(String s) => s.replaceAll(RegExp(r'[^\x20-\x7E]'), '').replaceAll(RegExp('[()]'), '').trim();
     final osPart = a('$os $osVersion');
     final dev = a(device);
     final inner = [if (osPart.isNotEmpty) osPart, if (dev.isNotEmpty) dev].join('; ');
-    return 'adnek-flutter/$sdkVersion${inner.isEmpty ? '' : ' ($inner)'} ${a(appId)}/${a(version)}';
+    return 'adnek-flutter/$sdkVersion (${inner.isEmpty ? 'unknown' : inner}) ${a(appId)}/${a(version)}';
+  }
+
+  /// The app id without `AdnekConfig.appId`: on the web the page's host, elsewhere the package name (iOS bundle id,
+  /// Android package name; on Windows and Linux the Dart package name).
+  @visibleForTesting
+  static String defaultAppId(String packageName, {bool web = kIsWeb, String? host}) {
+    final id = web ? host ?? Uri.base.host : packageName;
+    return id.isEmpty ? 'app' : id;
   }
 
   /// Reads the context from package_info_plus, device_info_plus and the platform dispatcher. Never throws: what cannot
   /// be read stays empty.
   static Future<AppContext> load({String? appId}) async {
-    var id = appId ?? '', version = '', build = '';
+    var packageName = '', version = '', build = '';
     try {
       final p = await PackageInfo.fromPlatform();
-      if (id.isEmpty) id = p.packageName;
-      version = p.version;
-      build = p.buildNumber;
+      (packageName, version, build) = (p.packageName, p.version, p.buildNumber);
     } catch (_) {}
-    if (id.isEmpty) id = 'app';
+    final id = appId == null || appId.isEmpty ? defaultAppId(packageName) : appId;
 
     final dispatcher = PlatformDispatcher.instance;
     var screen = '';

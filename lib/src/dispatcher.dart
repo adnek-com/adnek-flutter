@@ -9,14 +9,14 @@ import 'queue.dart';
 /// Sends the queue in batches, one request at a time, and handles the collector's answers (wire protocol v1):
 /// 2xx done; 400 drop the events the problem body lists as invalid and resend the rest (without that list: each
 /// event once alone, then drop the failing ones); 413 split; 429 wait for
-/// Retry-After; 5xx and network errors keep the queue and back off exponentially (2 s to 5 min, with jitter).
+/// Retry-After (at least 1 s); 5xx and network errors keep the queue and back off exponentially (2 s to 5 min, with
+/// jitter). Events no longer queued when their turn comes (opt-out, consent revoked) are not sent.
 class Dispatcher {
   Dispatcher({
     required this.queue,
     required this.client,
     required this.url,
     required this.headers,
-    required this.prepare,
     required this.log,
     DateTime Function()? now,
     Random? random,
@@ -27,9 +27,6 @@ class Dispatcher {
   final http.Client client;
   final Uri url;
   final Map<String, String> headers;
-
-  /// Applied to each event right before sending (consent revoked after queueing).
-  final String Function(String) prepare;
   final void Function(String) log;
   final DateTime Function() _now;
   final Random _random;
@@ -41,30 +38,43 @@ class Dispatcher {
   Future<void>? _running;
   int _failures = 0;
   Timer? _retry;
+  bool _rateLimited = false;
+  bool _disposed = false;
 
   /// While set and in the future, automatic sends wait (backoff or Retry-After).
   DateTime? blockedUntil;
 
-  /// Sends until the queue is empty or a request fails. [force] ignores a running backoff. Concurrent calls share
-  /// the running send.
+  /// Sends until the queue is empty or a request fails. [force] ignores a running backoff, not a 429's Retry-After.
+  /// Concurrent calls share the running send. Never throws.
   Future<void> flush({bool force = false}) {
     final b = blockedUntil;
-    if (!force && b != null && _now().isBefore(b)) return Future.value();
-    return _running ??= _run().whenComplete(() => _running = null);
+    if (_disposed || (b != null && _now().isBefore(b) && (!force || _rateLimited))) return Future.value();
+    return _running ??= _run().catchError((Object e) => log('send failed: $e')).whenComplete(() => _running = null);
   }
 
-  void dispose() => _retry?.cancel();
+  /// Stops sending, also a send in flight (its answer is ignored).
+  void dispose() {
+    _disposed = true;
+    _retry?.cancel();
+  }
 
   Future<void> _run() async {
-    while (true) {
+    while (!_disposed) {
       final batch = queue.batch(_now());
       if (batch.isEmpty || !await _send(batch)) return;
     }
   }
 
-  /// Sends [batch]; false stops the run (the queue is kept and a retry is scheduled).
-  Future<bool> _send(List<String> batch) async {
+  /// Sends those of [events] that are still queued; false stops the run (the queue is kept, a retry is scheduled).
+  Future<bool> _send(List<String> events) async {
+    final batch = [
+      for (final e in events)
+        if (queue.contains(e)) e,
+    ];
+    if (_disposed) return false;
+    if (batch.isEmpty) return true;
     final res = await _post(batch);
+    if (_disposed) return false;
     final status = res?.statusCode ?? 0;
     if (status >= 200 && status < 300) {
       _succeeded(batch);
@@ -98,7 +108,7 @@ class Dispatcher {
         return await _send(batch.sublist(0, half)) && await _send(batch.sublist(half));
       case 429:
         final secs = int.tryParse(res?.headers['retry-after']?.trim() ?? '');
-        _block(secs != null && secs >= 0 ? Duration(seconds: secs) : _backoff());
+        _block(secs != null && secs >= 0 ? Duration(seconds: max(secs, 1)) : _backoff(), rateLimited: true);
         return false;
       default:
         _block(_backoff());
@@ -128,7 +138,7 @@ class Dispatcher {
       // server time − sent, so a wrong device clock does not misdate or drop events. Queued events are JSON objects
       // written by the SDK ("{...}"), so the field is put in front without re-encoding.
       final sent = _now().millisecondsSinceEpoch;
-      final body = '[${batch.map((e) => '{"sent":$sent,${prepare(e).substring(1)}').join(',')}]';
+      final body = '[${batch.map((e) => '{"sent":$sent,${e.substring(1)}').join(',')}]';
       final res = await client.post(url, headers: headers, body: body).timeout(timeout);
       log('POST ${batch.length} event(s): ${res.statusCode}');
       return res;
@@ -151,10 +161,14 @@ class Dispatcher {
     return capped * (0.5 + _random.nextDouble() * 0.5); // equal jitter
   }
 
-  void _block(Duration d) {
+  void _block(Duration d, {bool rateLimited = false}) {
     blockedUntil = _now().add(d);
+    _rateLimited = rateLimited;
     log('retrying in ${d.inMilliseconds} ms');
     _retry?.cancel();
-    _retry = Timer(d, () => flush(force: true));
+    _retry = Timer(d, () {
+      blockedUntil = null;
+      unawaited(flush());
+    });
   }
 }

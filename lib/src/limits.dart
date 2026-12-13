@@ -73,8 +73,9 @@ final _digits = RegExp(r'(?<!0x)(?<!abs )(?<!virt )\b\d{7,}\b');
 /// [s] with e-mail addresses and long digit runs replaced. The collector scrubs as well; this keeps them off the wire.
 String scrub(String s) => s.replaceAll(_email, '<email>').replaceAll(_digits, '<num>');
 
+/// An absolute http(s) URL of at most [maxUrl] UTF-8 bytes (the collector counts bytes).
 bool isHttpUrl(String s) {
-  if (s.length > maxUrl) return false;
+  if (utf8.encode(s).length > maxUrl) return false;
   final u = Uri.tryParse(s);
   return u != null && (u.scheme == 'http' || u.scheme == 'https') && u.host.isNotEmpty;
 }

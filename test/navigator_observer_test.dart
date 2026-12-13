@@ -29,8 +29,10 @@ void main() {
   });
   tearDown(() => adnek.dispose());
 
+  /// Sends and disposes (no queue write timer may outlive a widget test).
   Future<List<String?>> titles(WidgetTester tester) async {
     await tester.runAsync(adnek.flush);
+    await adnek.dispose();
     return [for (final e in sent) e['title'] as String?];
   }
 

@@ -1,28 +1,40 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'limits.dart';
 
-/// Persistent, bounded event queue: encoded events in shared_preferences, oldest first. Over [maxEvents] or
-/// [maxBytes] the oldest events are dropped; events older than [maxAge] are dropped before sending (the collector
-/// rejects them anyway).
+/// Runs a shared_preferences write. A failure (storage full, blocked in the browser) is logged, never thrown: with
+/// `Adnek.captureErrors` an uncaught one would be reported as an exception event, whose write fails again.
+void persist(Future<bool> Function() write, void Function(String) log) =>
+    unawaited(Future.sync(write).then<void>((_) {}, onError: (Object e) => log('could not store: $e')));
+
+/// Bounded event queue: encoded events, oldest first, in shared_preferences (in memory only without prefs). Over
+/// [maxEvents] or [maxBytes] the oldest events are dropped; events older than [maxAge] are dropped before sending (the
+/// collector rejects them anyway). Changes are written at most once per [writeDelay] and on [save].
 class EventQueue {
-  EventQueue(this._prefs, {this.maxEvents = 1000, this.maxBytes = 2 * 1024 * 1024})
-    : _items = List.of(_prefs.getStringList(key) ?? const <String>[]);
+  EventQueue(this._prefs, {void Function(String)? log, this.maxEvents = 1000, this.maxBytes = 500 * 1024})
+    : _log = log ?? _ignore,
+      _items = List.of(_prefs?.getStringList(key) ?? const <String>[]);
 
   static const key = 'adnek.queue';
   static const maxAge = Duration(hours: 24);
+  static const writeDelay = Duration(seconds: 1);
 
-  final SharedPreferences _prefs;
+  final SharedPreferences? _prefs;
+  final void Function(String) _log;
   final int maxEvents;
 
-  /// Bound on the stored size (shared_preferences is loaded into memory at app start).
+  /// Bound on the stored size (shared_preferences is loaded into memory at app start and rewritten as a whole).
   final int maxBytes;
   final List<String> _items;
+  Timer? _write;
+  bool _closed = false;
 
   int get length => _items.length;
   List<String> get items => List.unmodifiable(_items);
+  bool contains(String event) => _items.contains(event);
 
   void add(String event) {
     _items.add(event);
@@ -30,7 +42,7 @@ class EventQueue {
     while (_items.length > maxEvents || (bytes > maxBytes && _items.length > 1)) {
       bytes -= _items.removeAt(0).length;
     }
-    _save();
+    _changed();
   }
 
   /// The oldest events that fit one request: at most 50 events and [maxBatchBytes] bytes. Drops stale events first;
@@ -42,7 +54,7 @@ class EventQueue {
     // event if this ever shows in a profile.
     final before = _items.length;
     _items.removeWhere((s) => _ts(s) < cutoff);
-    if (_items.length != before) _save();
+    if (_items.length != before) _changed();
 
     final out = <String>[];
     var bytes = 2;
@@ -61,13 +73,38 @@ class EventQueue {
     for (final e in events) {
       changed = _items.remove(e) || changed;
     }
-    if (changed) _save();
+    if (changed) _changed();
   }
 
   void clear() {
     _items.clear();
-    _save();
+    _changed();
   }
+
+  /// Replaces every event by [f] of it and writes at once.
+  void rewrite(String Function(String) f) {
+    _items.setAll(0, [for (final e in _items) f(e)]);
+    save();
+  }
+
+  /// Writes the queue now (the app goes to the background).
+  void save() {
+    _write?.cancel();
+    _write = null;
+    final p = _prefs;
+    if (_closed || p == null) return;
+    persist(() => p.setStringList(key, List.of(_items)), _log);
+  }
+
+  /// Writes pending changes; later changes are not written, so a disposed SDK never overwrites a newer one's queue.
+  void close() {
+    save();
+    _closed = true;
+  }
+
+  void _changed() => _write ??= Timer(writeDelay, save);
+
+  static void _ignore(String _) {}
 
   static int _ts(String s) {
     try {
@@ -76,7 +113,4 @@ class EventQueue {
       return 0; // unreadable: drop
     }
   }
-
-  // Writes are fire-and-forget: shared_preferences updates its in-memory cache synchronously and persists in order.
-  void _save() => _prefs.setStringList(key, List.of(_items));
 }

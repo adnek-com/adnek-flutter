@@ -19,14 +19,16 @@ class AdnekConfig {
   /// The app's site id in adnek.
   final int siteId;
 
-  /// App id used as host of the screen URLs (`app://<appId>/<path>`). Defaults to the iOS bundle id / Android
-  /// package name. It must be one of the site's hosts in adnek.
+  /// App id used as host of the screen URLs (`app://<appId>/<path>`). It must be one of the site's hosts in adnek.
+  /// Defaults to the iOS bundle id / Android package name / macOS bundle id, on the web to the page's host. Set it on
+  /// Windows and Linux, where the default is the Dart package name.
   final String? appId;
 
   /// Logs every event and every response via `dart:developer` (`log`, name `adnek`).
   final bool debug;
 
-  /// Logs events instead of queueing and sending them.
+  /// Logs events instead of queueing and sending them. Nothing is sent, also not events queued by earlier launches
+  /// (they stay stored).
   final bool dryRun;
 }
 

@@ -42,7 +42,6 @@ void main() {
     }),
     url: Uri.parse('https://a.example/api/event'),
     headers: const {},
-    prepare: (s) => s,
     log: (_) {},
     now: () => now,
     random: FixedRandom(jitter),
@@ -56,7 +55,10 @@ void main() {
     now = DateTime.utc(2026, 12, 13, 12);
     d = make();
   });
-  tearDown(() => d.dispose());
+  tearDown(() {
+    d.dispose();
+    queue.close();
+  });
 
   void fill(int n) {
     for (var i = 0; i < n; i++) {
@@ -78,6 +80,7 @@ void main() {
     queue.add(ev(9));
     respond = (_) async => http.Response('', 503);
     await d.flush();
+    queue.save();
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList(EventQueue.key)!.single, isNot(contains('"sent"')));
     expect(queue.items.single, isNot(contains('"sent"')));
@@ -136,6 +139,52 @@ void main() {
     await d.flush();
     expect(d.blockedUntil!.difference(now), const Duration(seconds: 42));
     expect(queue.length, 1);
+    await d.flush(force: true);
+    expect(requests.length, 1, reason: 'a forced flush still honours Retry-After');
+  });
+
+  test('Retry-After: 0 waits at least a second', () async {
+    fill(1);
+    respond = (_) async => http.Response('', 429, headers: {'retry-after': '0'});
+    await d.flush();
+    expect(d.blockedUntil!.difference(now), const Duration(seconds: 1));
+    await d.flush(force: true);
+    expect(requests.length, 1);
+  });
+
+  test('dispose stops a send in flight: its answer touches neither queue nor backoff', () async {
+    fill(60);
+    final gate = Completer<http.Response>();
+    respond = (_) => gate.future;
+    final f = d.flush();
+    await pumpEventQueue();
+    d.dispose();
+    gate.complete(http.Response('', 503));
+    await f;
+    expect(d.blockedUntil, isNull);
+    expect(requests.length, 1);
+    expect(queue.length, 60);
+    await d.flush(force: true);
+    expect(requests.length, 1);
+  });
+
+  test('events removed meanwhile (opt-out) are not sent by a running 400 or 413 retry', () async {
+    fill(4);
+    respond = (ids) async {
+      queue.clear(); // opt-out while the request is in flight
+      return http.Response('', ids.length > 1 ? 400 : 202);
+    };
+    await d.flush();
+    expect(requests, [
+      [0, 1, 2, 3],
+    ]);
+    fill(4);
+    respond = (ids) async {
+      queue.clear();
+      return http.Response('', 413);
+    };
+    await d.flush();
+    expect(requests.length, 2);
   });
 
   test('400 retries each event alone once and drops only the failing ones', () async {

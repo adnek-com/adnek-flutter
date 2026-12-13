@@ -1,12 +1,15 @@
 // Decoded JSON in assertions.
 // ignore_for_file: avoid_dynamic_calls
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:adnek_flutter/adnek_flutter.dart';
 import 'package:adnek_flutter/src/context.dart';
+import 'package:adnek_flutter/src/queue.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -31,11 +34,13 @@ void main() {
   late List<Map<String, dynamic>> sent;
   late List<http.Request> requests;
   final now = DateTime.utc(2026, 12, 13, 12);
+  var clock = now;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({'adnek.version': '1.2.0'}); // not a fresh install
     sent = [];
     requests = [];
+    clock = now;
   });
 
   Adnek make({AdnekConfig? config, AppContext context = ctx, required SharedPreferences prefs}) {
@@ -48,7 +53,7 @@ void main() {
       }),
       prefs: prefs,
       context: context,
-      now: () => now,
+      now: () => clock,
       observeLifecycle: false,
     );
     addTearDown(a.dispose);
@@ -111,11 +116,12 @@ void main() {
     await a.start();
     a
       ..trackEvent('one')
-      ..trackEvent('two');
+      ..trackEvent('two')
+      ..didChangeAppLifecycleState(AppLifecycleState.paused); // writes the queue at once and sends
     final queued = prefs.getStringList('adnek.queue')!.map((s) => jsonDecode(s)['eid']).toList();
     expect(queued, everyElement(matches(uuid)));
     expect(queued.toSet().length, 2);
-    await a.flush(); // 503
+    await a.flush(); // 503 (shares the send started by the lifecycle change)
     await a.flush(); // retry
     expect(eids, [queued, queued]);
     expect(Adnek.uuid4(), isNot(Adnek.uuid4()));
@@ -172,7 +178,11 @@ void main() {
     expect(installId, isNot(launchVid));
     expect((await SharedPreferences.getInstance()).getString('adnek.vid'), installId);
     a.setConsent(false); // before the queued event is sent
-    expect((await SharedPreferences.getInstance()).getString('adnek.vid'), isNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('adnek.vid'), isNull);
+    final stored = prefs.getStringList('adnek.queue')!.single; // rewritten on disk at once
+    expect(stored, allOf(isNot(contains('customer-1')), isNot(contains(installId)), isNot(contains('"consent"'))));
+    expect(jsonDecode(stored)['vid'], launchVid);
     await a.flush();
     final e = sent.firstWhere((e) => e['name'] == 'with_consent');
     expect(e['vid'], launchVid);
@@ -372,11 +382,111 @@ void main() {
     ]);
   });
 
-  test('dry run sends nothing', () async {
+  test('dry run sends nothing, not even events queued by an earlier launch, and keeps them', () async {
+    final old = jsonEncode({'site': 7, 'type': 'event', 'name': 'old', 'ts': now.millisecondsSinceEpoch});
+    SharedPreferences.setMockInitialValues({
+      'adnek.version': '1.2.0',
+      'adnek.queue': [old],
+    });
     final a = await start(config: const AdnekConfig(endpoint: 'https://a.example', siteId: 7, dryRun: true));
-    a.trackEvent('x');
+    a
+      ..trackEvent('x')
+      ..didChangeAppLifecycleState(AppLifecycleState.paused);
     await a.flush();
     expect(requests, isEmpty);
+    expect((await SharedPreferences.getInstance()).getStringList('adnek.queue'), [old]);
+  });
+
+  test('failed storage writes are logged, never thrown, so captureErrors cannot loop', () async {
+    final a = make(prefs: FailingPrefs());
+    await a.start();
+    a
+      ..setConsent(true)
+      ..setOptOut(false)
+      ..trackEvent('x')
+      ..trackException(StateError('boom'), null, fatal: true)
+      ..didChangeAppLifecycleState(AppLifecycleState.paused);
+    await a.flush();
+    await pumpEventQueue(); // an uncaught write error would fail the test here
+    expect(sent.map((e) => e['type']), ['app_install', 'event', 'exception']);
+  });
+
+  test('an error raised while reporting an error is not reported', () async {
+    final a = await start();
+    a.trackException(Reentrant(a), null);
+    await a.flush();
+    expect(sent.map((e) => e['props']['message']), ['outer']);
+  });
+
+  test('at most 5 exceptions per type and minute', () async {
+    final a = await start();
+    for (var i = 0; i < 7; i++) {
+      a.trackException(StateError('x'), null);
+    }
+    a.trackException(ArgumentError('y'), null);
+    clock = clock.add(const Duration(minutes: 1));
+    a.trackException(StateError('z'), null);
+    await a.flush();
+    expect(sent.map((e) => e['name']), [...List.filled(5, 'StateError'), 'ArgumentError', 'StateError']);
+  });
+
+  test('unusable storage: start completes and events are sent from memory', () async {
+    SharedPreferences.setMockInitialValues({'adnek.optout': 'not a bool'}); // getBool throws
+    final a = await start();
+    a.trackEvent('x');
+    await a.flush();
+    expect(sent.single['name'], 'x');
+    expect((await SharedPreferences.getInstance()).getStringList('adnek.queue'), isNull);
+  });
+
+  test('init sets Adnek.instance at once; calls before ready are kept', () async {
+    SharedPreferences.setMockInitialValues({});
+    final ready = Adnek.init(const AdnekConfig(endpoint: 'https://a.example', siteId: 1, dryRun: true));
+    final a = Adnek.instance..trackEvent('early');
+    expect(await ready, same(a));
+    await a.dispose();
+  });
+
+  test('a disposed instance ignores its send in flight and never writes its queue again', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final gate = Completer<http.Response>();
+    final a = Adnek.withDependencies(
+      const AdnekConfig(endpoint: 'https://a.example', siteId: 7),
+      client: MockClient((_) => gate.future),
+      prefs: prefs,
+      context: ctx,
+      now: () => now,
+      observeLifecycle: false,
+    );
+    await a.start();
+    a.trackEvent('old');
+    final sending = a.flush();
+    await pumpEventQueue();
+    await a.dispose(); // writes the queue one last time
+    expect(prefs.getStringList('adnek.queue'), hasLength(1));
+    gate.complete(http.Response('', 202));
+    await sending;
+    await Future<void>.delayed(EventQueue.writeDelay * 1.5);
+    expect(prefs.getStringList('adnek.queue'), hasLength(1), reason: 'the sent event stays for the next instance');
+  });
+
+  test('a deep link with malformed percent-encoding is ignored', () async {
+    final a = await start();
+    a
+      ..trackDeepLink(Uri.parse('shop://open?utm_source=%FF'))
+      ..trackScreen('Home');
+    await a.flush();
+    expect(sent.single['url'], 'app://com.example.shop/home');
+  });
+
+  test('default app id: the page host on the web, else the package name; the user agent always has " ("', () {
+    expect(AppContext.defaultAppId('com.example.shop', web: false), 'com.example.shop');
+    expect(AppContext.defaultAppId('my_app', web: true, host: 'shop.example.com'), 'shop.example.com');
+    expect(AppContext.defaultAppId('', web: false), 'app');
+    expect(
+      const AppContext(appId: 'com.example.shop', version: '1.0').userAgent,
+      'adnek-flutter/$sdkVersion (unknown) com.example.shop/1.0',
+    );
   });
 
   test('the endpoint must be HTTPS except local hosts in debug', () {
@@ -395,4 +505,24 @@ void main() {
     final version = RegExp(r'^version: (\S+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync())!;
     expect(sdkVersion, version.group(1));
   });
+}
+
+/// shared_preferences with nothing stored whose writes fail (storage full, blocked in the browser).
+class FailingPrefs implements SharedPreferences {
+  @override
+  Object? noSuchMethod(Invocation i) => const {#getBool, #getString, #getStringList}.contains(i.memberName)
+      ? null
+      : Future<bool>.error(StateError('storage full'));
+}
+
+/// An error whose message reports another error.
+class Reentrant {
+  Reentrant(this.adnek);
+  final Adnek adnek;
+
+  @override
+  String toString() {
+    adnek.trackException(StateError('inner'), null);
+    return 'outer';
+  }
 }

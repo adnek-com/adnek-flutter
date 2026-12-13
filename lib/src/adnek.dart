@@ -47,13 +47,14 @@ class Adnek with WidgetsBindingObserver {
   @visibleForTesting
   static set instance(Adnek? value) => _instance = value;
 
-  /// Starts the SDK and makes it [instance]. Calls made before the returned future completes are kept and sent.
-  /// Throws an [ArgumentError] for an endpoint that is not HTTPS (see [AdnekConfig.endpoint]).
+  /// Starts the SDK and makes it [instance] at once. Calls made before the returned future completes are kept and
+  /// sent. Throws an [ArgumentError] for an endpoint that is not HTTPS (see [AdnekConfig.endpoint]); without usable
+  /// storage the SDK keeps events in memory instead of failing.
   static Future<Adnek> init(AdnekConfig config) async {
     WidgetsFlutterBinding.ensureInitialized();
-    await _instance?.dispose();
-    final a = Adnek.withDependencies(config);
-    _instance = a;
+    final previous = _instance;
+    final a = _instance = Adnek.withDependencies(config);
+    await previous?.dispose();
     await a.start();
     return a;
   }
@@ -81,9 +82,9 @@ class Adnek with WidgetsBindingObserver {
   final Uri _url;
   final String _launchVid;
 
-  SharedPreferences? _prefs;
+  SharedPreferences? _prefs; // null when storage is unusable: in memory only
   AppContext? _ctx;
-  late final EventQueue _queue;
+  late EventQueue _queue;
   late final Dispatcher _dispatcher;
   Timer? _timer;
 
@@ -100,18 +101,30 @@ class Adnek with WidgetsBindingObserver {
   /// Loads stored state and starts sending. [init] calls it.
   @visibleForTesting
   Future<void> start() async {
-    final prefs = _prefs ??= await SharedPreferences.getInstance();
     final ctx = _ctx ??= await AppContext.load(appId: config.appId);
-    _optOut = prefs.getBool(_optOutKey) ?? false;
-    _installId = prefs.getString(_installIdKey);
+    String? prev;
+    try {
+      final prefs = _prefs ??= await SharedPreferences.getInstance();
+      _optOut = prefs.getBool(_optOutKey) ?? false;
+      _installId = prefs.getString(_installIdKey);
+      prev = prefs.getString(_versionKey);
+      _queue = EventQueue(config.dryRun ? null : prefs, log: _log); // a dry run neither sends nor touches the queue
+    } catch (e) {
+      _warn('storage unusable, events are kept in memory for this launch only: $e');
+      _prefs = null;
+      prev = ctx.version; // unknown: no install or update event
+      _queue = EventQueue(null);
+    }
+    final platform = defaultTargetPlatform;
+    if (config.appId == null && !kIsWeb && (platform == TargetPlatform.windows || platform == TargetPlatform.linux)) {
+      _warn('set AdnekConfig.appId: on ${platform.name} the default is the package name "${ctx.appId}"');
+    }
     _screenUrl = 'app://${ctx.appId}/';
-    _queue = EventQueue(prefs);
     _dispatcher = Dispatcher(
       queue: _queue,
       client: _client,
       url: _url,
       headers: {'content-type': 'application/json', if (!kIsWeb) 'user-agent': ctx.userAgent},
-      prepare: _prepare,
       log: _log,
       now: _now,
       random: _random,
@@ -119,7 +132,6 @@ class Adnek with WidgetsBindingObserver {
     if (_optOut) _queue.clear();
 
     _ready = true;
-    final prev = prefs.getString(_versionKey);
     final ts = _now().millisecondsSinceEpoch;
     if (prev == null) {
       _launch = (type: 'app_install', fields: const {}, ts: ts);
@@ -132,7 +144,7 @@ class Adnek with WidgetsBindingObserver {
         ts: ts,
       );
     }
-    if (prev != ctx.version) await prefs.setString(_versionKey, ctx.version);
+    if (prev != ctx.version) _store((p) => p.setString(_versionKey, ctx.version));
     for (final f in _pending) {
       f();
     }
@@ -154,6 +166,7 @@ class Adnek with WidgetsBindingObserver {
     _releaseLaunch();
     _timer?.cancel();
     _dispatcher.dispose();
+    _queue.close();
     if (observeLifecycle) WidgetsBinding.instance.removeObserver(this);
     if (_ownsClient) _client.close();
   }
@@ -162,6 +175,7 @@ class Adnek with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden || state == AppLifecycleState.detached) {
       _releaseLaunch();
+      _queue.save();
       unawaited(_dispatcher.flush());
     }
   }
@@ -178,26 +192,32 @@ class Adnek with WidgetsBindingObserver {
   String get visitorId => _installId ?? _launchVid;
 
   /// `true` stores a random install id on the device and sends it with `consent: true`, so visits of later
-  /// launches are linked. `false` deletes the id; the per-launch id is used again, also for events still queued.
+  /// launches are linked. `false` deletes the id and rewrites the stored queue at once: queued events lose the install
+  /// id, the user id and the consent flag and get the per-launch id.
   void setConsent(bool granted) => _whenReady(() {
     if (granted) {
       final id = _installId ??= _randomHex(Random.secure());
-      _prefs!.setString(_installIdKey, id);
+      _store((p) => p.setString(_installIdKey, id));
     } else {
       _installId = null;
-      _prefs!.remove(_installIdKey);
+      _store((p) => p.remove(_installIdKey));
+      _queue.rewrite(_withoutConsent);
     }
   });
 
   /// `true` stops tracking and deletes queued events; persisted until called with `false`.
   void setOptOut(bool optOut) => _whenReady(() {
     _optOut = optOut;
-    _prefs!.setBool(_optOutKey, optOut);
-    if (optOut) _queue.clear();
+    _store((p) => p.setBool(_optOutKey, optOut));
+    if (optOut) {
+      _queue
+        ..clear()
+        ..save();
+    }
   });
 
-  /// The signed-in user's id (at most 200 characters), `null` after sign-out. Held in memory only and sent only
-  /// with consent; adnek stores a keyed hash of it, never the id.
+  /// The signed-in user's id (at most 200 characters), `null` after sign-out. Sent only with consent, and then
+  /// stored inside queued events until they are sent; adnek stores a keyed hash of it, never the id.
   void setUserId(String? userId) => _whenReady(() {
     final id = userId?.trim();
     _userId = id == null || id.isEmpty ? null : clip(id, maxUserId);
@@ -211,10 +231,10 @@ class Adnek with WidgetsBindingObserver {
     final slug = slugPath(path ?? name);
     if (name.trim().isEmpty && slug.isEmpty) return _warn('trackScreen needs a name');
     _track('pageview', () {
-      _screenUrl = clip('app://${_ctx!.appId}/$slug', maxUrl);
-      final q = _campaign;
+      _screenUrl = clipBytes('app://${_ctx!.appId}/$slug', maxUrl);
+      final q = _campaign; // percent-encoded: length = bytes
       _campaign = null;
-      final url = q == null || _screenUrl.length + q.length + 1 > maxUrl ? _screenUrl : '$_screenUrl?$q';
+      final url = q == null || utf8.encode(_screenUrl).length + q.length + 1 > maxUrl ? _screenUrl : '$_screenUrl?$q';
       return {'url': url, 'title': clip(name.trim(), maxTitle)};
     });
   }
@@ -254,7 +274,7 @@ class Adnek with WidgetsBindingObserver {
   void trackDownload(String url) => _link('download', url);
 
   void _link(String type, String url) {
-    if (!isHttpUrl(url)) return _warn('$type needs an absolute http(s) URL of at most $maxUrl characters');
+    if (!isHttpUrl(url)) return _warn('$type needs an absolute http(s) URL of at most $maxUrl bytes');
     _track(type, () => {'name': url});
   }
 
@@ -347,8 +367,14 @@ class Adnek with WidgetsBindingObserver {
   /// Remembers the campaign parameters (`utm_*`, `mtm_*`, `pk_*`) of a deep link that opened the app; the next
   /// [trackScreen] carries them, so the visit is attributed to the campaign.
   void trackDeepLink(Uri uri) {
+    final Map<String, String> query;
+    try {
+      query = uri.queryParameters;
+    } on FormatException catch (e) {
+      return _log('ignored a deep link with a malformed query: $e');
+    }
     final params = {
-      for (final e in uri.queryParameters.entries)
+      for (final e in query.entries)
         if (_campaignParam.hasMatch(e.key)) e.key: e.value,
     };
     if (params.isEmpty) return;
@@ -359,10 +385,20 @@ class Adnek with WidgetsBindingObserver {
   static final _campaignParam = RegExp(r'^(utm|mtm|pk)_', caseSensitive: false);
 
   /// A handled or unhandled error: its type, its message (at most 256 characters) and [stackTrace] (at most 16 KiB).
-  /// E-mail addresses and long digit runs are removed before sending. A [fatal] error is sent right away.
+  /// E-mail addresses and long digit runs are removed before sending. A [fatal] error is sent right away. At most
+  /// [maxExceptionsPerMinute] per error type are kept, and an error raised while reporting one is not reported.
   void trackException(Object error, StackTrace? stackTrace, {bool fatal = false}) {
+    if (_reporting) return;
+    _reporting = true;
     try {
       final type = clip(error.runtimeType.toString(), maxName);
+      final minute = _now().millisecondsSinceEpoch ~/ 60000;
+      if (minute != _exceptionMinute) {
+        _exceptionMinute = minute;
+        _exceptionCounts.clear();
+      }
+      final n = _exceptionCounts[type] = (_exceptionCounts[type] ?? 0) + 1;
+      if (n > maxExceptionsPerMinute) return _log('dropped a $type: more than $maxExceptionsPerMinute this minute');
       final message = clip(scrub(error.toString()), maxPropValue);
       final stack = stackTrace == null ? '' : clipBytes(scrub(stackTrace.toString()), maxStackBytes);
       _track(
@@ -376,8 +412,16 @@ class Adnek with WidgetsBindingObserver {
       if (fatal) unawaited(flush());
     } catch (e) {
       _warn('could not track an exception: $e');
+    } finally {
+      _reporting = false;
     }
   }
+
+  /// See [trackException].
+  static const maxExceptionsPerMinute = 5;
+  bool _reporting = false;
+  int _exceptionMinute = 0;
+  final _exceptionCounts = <String, int>{};
 
   static bool _capturing = false;
 
@@ -400,11 +444,11 @@ class Adnek with WidgetsBindingObserver {
     };
   }
 
-  /// Sends queued events now, ignoring a running backoff.
+  /// Sends queued events now, ignoring a running backoff (not a server's request to wait). Never throws.
   Future<void> flush() async {
     await _readyCompleter.future;
     _releaseLaunch();
-    if (!config.dryRun) await _dispatcher.flush(force: true);
+    await _dispatcher.flush(force: true);
   }
 
   // --- internals ---
@@ -465,14 +509,18 @@ class Adnek with WidgetsBindingObserver {
     if (_queue.length >= flushAt) unawaited(_dispatcher.flush());
   }
 
-  /// Consent revoked after an event was queued: send it without the install id and user id.
-  String _prepare(String event) {
-    if (_installId != null || !event.contains('"consent":true')) return event;
+  /// [event] without install id, user id and consent flag (consent revoked after it was queued).
+  String _withoutConsent(String event) {
+    if (!event.contains('"consent":true')) return event;
     final m = jsonDecode(event) as Map<String, Object?>
       ..remove('consent')
       ..remove('uid')
       ..['vid'] = _launchVid;
     return jsonEncode(m);
+  }
+
+  void _store(Future<bool> Function(SharedPreferences prefs) write) {
+    if (_prefs case final p?) persist(() => write(p), _log);
   }
 
   void _log(String m) {
