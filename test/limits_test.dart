@@ -44,10 +44,10 @@ void main() {
 
   test('scrub removes e-mails and long digit runs but keeps stack addresses', () {
     expect(scrub('user jane.doe+x@example.co.uk failed'), 'user <email> failed');
-    expect(scrub('card 4111111111111111 and 123456'), 'card <number> and 123456');
+    expect(scrub('card 4111111111111111 and 123456'), 'card <num> and 123456');
     expect(scrub('#00 abs 0000000000123456 virt 0000000000023456'), '#00 abs 0000000000123456 virt 0000000000023456');
     expect(scrub('at 0x0000000012345678'), 'at 0x0000000012345678');
-    expect(scrub('main.dart:1234567:5'), 'main.dart:<number>:5');
+    expect(scrub('main.dart:1234567:5'), 'main.dart:<num>:5');
   });
 
   test('isHttpUrl, isMoney, isCurrency, finite', () {

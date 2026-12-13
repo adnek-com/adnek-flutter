@@ -71,7 +71,7 @@ final _email = RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}');
 final _digits = RegExp(r'(?<!0x)(?<!abs )(?<!virt )\b\d{7,}\b');
 
 /// [s] with e-mail addresses and long digit runs replaced. The collector scrubs as well; this keeps them off the wire.
-String scrub(String s) => s.replaceAll(_email, '<email>').replaceAll(_digits, '<number>');
+String scrub(String s) => s.replaceAll(_email, '<email>').replaceAll(_digits, '<num>');
 
 bool isHttpUrl(String s) {
   if (s.length > maxUrl) return false;

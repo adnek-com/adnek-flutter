@@ -120,14 +120,16 @@ class Adnek with WidgetsBindingObserver {
 
     _ready = true;
     final prev = prefs.getString(_versionKey);
+    final ts = _now().millisecondsSinceEpoch;
     if (prev == null) {
-      _track('app_install', () => {});
+      _launch = (type: 'app_install', fields: const {}, ts: ts);
     } else if (prev != ctx.version) {
-      _track(
-        'app_update',
-        () => {
+      _launch = (
+        type: 'app_update',
+        fields: {
           'props': {'prev_version': clip(prev, maxPropValue)},
         },
+        ts: ts,
       );
     }
     if (prev != ctx.version) await prefs.setString(_versionKey, ctx.version);
@@ -136,7 +138,10 @@ class Adnek with WidgetsBindingObserver {
     }
     _pending.clear();
 
-    _timer = Timer.periodic(flushInterval, (_) => _dispatcher.flush());
+    _timer = Timer.periodic(flushInterval, (_) {
+      _releaseLaunch();
+      _dispatcher.flush();
+    });
     if (observeLifecycle) WidgetsBinding.instance.addObserver(this);
     _readyCompleter.complete();
     if (_queue.length > 0) unawaited(_dispatcher.flush());
@@ -146,6 +151,7 @@ class Adnek with WidgetsBindingObserver {
   Future<void> dispose() async {
     if (identical(_instance, this)) _instance = null;
     if (!_ready) return;
+    _releaseLaunch();
     _timer?.cancel();
     _dispatcher.dispose();
     if (observeLifecycle) WidgetsBinding.instance.removeObserver(this);
@@ -155,6 +161,7 @@ class Adnek with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden || state == AppLifecycleState.detached) {
+      _releaseLaunch();
       unawaited(_dispatcher.flush());
     }
   }
@@ -396,6 +403,7 @@ class Adnek with WidgetsBindingObserver {
   /// Sends queued events now, ignoring a running backoff.
   Future<void> flush() async {
     await _readyCompleter.future;
+    _releaseLaunch();
     if (!config.dryRun) await _dispatcher.flush(force: true);
   }
 
@@ -411,28 +419,49 @@ class Adnek with WidgetsBindingObserver {
     final ts = _now().millisecondsSinceEpoch;
     _whenReady(() {
       if (_optOut) return;
-      final f = fields()..removeWhere((_, v) => v == null);
-      final ctx = _ctx!;
-      final consent = _installId != null;
-      final e = {
-        'site': config.siteId,
-        'type': type,
-        'url': _screenUrl,
-        ...f,
-        'ts': ts,
-        'vid': visitorId,
-        if (consent) 'consent': true,
-        if (consent) 'uid': ?_userId,
-        'app': ctx.app,
-        if (ctx.screen.isNotEmpty) 'screen': ctx.screen,
-        if (ctx.lang.isNotEmpty) 'lang': ctx.lang,
-      };
-      final json = jsonEncode(e);
-      if (config.dryRun) return _log('dry run: $json');
-      _log('queued: $json');
-      _queue.add(json);
-      if (_queue.length >= flushAt) unawaited(_dispatcher.flush());
+      final e = _event(type, fields(), ts);
+      _releaseLaunch(url: e['url']);
+      _enqueue(e);
     });
+  }
+
+  /// app_install / app_update of this launch. It waits for the first event and takes its URL (with a deep link's
+  /// campaign), so the install shares the visit, entry screen and campaign of the first screen instead of opening a
+  /// visit of its own at `app://<app id>/`. Without an event it goes out with the next flush.
+  ({String type, Map<String, Object?> fields, int ts})? _launch;
+
+  void _releaseLaunch({Object? url}) {
+    final l = _launch;
+    _launch = null;
+    if (l == null || _optOut) return;
+    _enqueue(_event(l.type, {...l.fields, 'url': ?url}, l.ts));
+  }
+
+  Map<String, Object?> _event(String type, Map<String, Object?> fields, int ts) {
+    final f = fields..removeWhere((_, v) => v == null);
+    final ctx = _ctx!;
+    final consent = _installId != null;
+    return {
+      'site': config.siteId,
+      'type': type,
+      'url': _screenUrl,
+      ...f,
+      'ts': ts,
+      'vid': visitorId,
+      if (consent) 'consent': true,
+      if (consent) 'uid': ?_userId,
+      'app': ctx.app,
+      if (ctx.screen.isNotEmpty) 'screen': ctx.screen,
+      if (ctx.lang.isNotEmpty) 'lang': ctx.lang,
+    };
+  }
+
+  void _enqueue(Map<String, Object?> e) {
+    final json = jsonEncode(e);
+    if (config.dryRun) return _log('dry run: $json');
+    _log('queued: $json');
+    _queue.add(json);
+    if (_queue.length >= flushAt) unawaited(_dispatcher.flush());
   }
 
   /// Consent revoked after an event was queued: send it without the install id and user id.

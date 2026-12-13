@@ -125,7 +125,9 @@ Adnek.instance.trackDeepLink(Uri.parse('https://example.com/sale?utm_source=news
 ## Installs and updates
 
 The first launch with the SDK sends `app_install`, the first launch of a new version `app_update` (with the previous
-version). Note: adding the SDK to an app that is already installed counts that first launch as an install.
+version). Both go out with the first event of the launch and take its screen, so an install via a deep link counts for
+the link's campaign (call `trackDeepLink` before the first `trackScreen`). Note: adding the SDK to an app that is
+already installed counts that first launch as an install.
 
 ## Errors and crashes
 
@@ -195,10 +197,11 @@ screen size, locale, SDK version, the client time, and a user agent of the form
 - **Nothing arrives.** Init with `debug: true` and watch the log (DevTools logging view or the console, name
   `adnek`): every queued event and every response is logged. `dryRun: true` logs events without sending them.
 - **Send now.** `await Adnek.instance.flush();` sends the queue immediately, e.g. before a test assertion.
-- **`400` in the log.** The site id is wrong, the site is not an app site, or the app id (`app://<app id>/…`) is not
-  one of the site's hosts. Set `appId` in `AdnekConfig` if your iOS and Android ids differ from what adnek knows.
-- **`202` but no data.** The event was filtered on purpose, e.g. by the site's exclusion lists, or the device clock
-  is more than 24 hours behind (events carry the device time; adnek drops events older than 24 hours).
+- **`400` in the log.** The site id is wrong or the site is not an app site.
+- **`202` but no data.** The event was filtered on purpose: the app id (`app://<app id>/…`) is not one of the site's
+  hosts (set `appId` in `AdnekConfig` if your iOS and Android ids differ from what adnek knows), the site's exclusion
+  lists matched, or the device clock is more than 24 hours behind (events carry the device time; adnek drops events
+  older than 24 hours).
 - **Misuse warnings.** Invalid calls (empty names, bad amounts, non-http links) are always logged with level warning.
 
 ## Licence

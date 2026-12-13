@@ -201,6 +201,22 @@ void main() {
     expect(sent.single['props'], {'prev_version': '1.2.0'});
   });
 
+  test('app_install waits for the first screen and shares its URL, campaign and consent', () async {
+    SharedPreferences.setMockInitialValues({});
+    final a = await start();
+    a
+      ..setConsent(true)
+      ..trackDeepLink(Uri.parse('https://shop.example.com/sale?utm_source=news&utm_campaign=xmas'))
+      ..trackScreen('Product');
+    await a.flush();
+    expect(sent.map((e) => e['type']), ['app_install', 'pageview']);
+    expect(sent[0]['url'], 'app://com.example.shop/product?utm_source=news&utm_campaign=xmas');
+    expect(sent[0]['url'], sent[1]['url']);
+    expect(sent[0]['vid'], a.visitorId);
+    expect(sent[0]['consent'], isTrue);
+    expect(sent[0]['ts'], now.millisecondsSinceEpoch);
+  });
+
   test('calls before start are kept with their own time', () async {
     final a = make(prefs: await SharedPreferences.getInstance())..trackEvent('early');
     await a.start();
@@ -219,7 +235,7 @@ void main() {
     final e = sent.single;
     expect(e['type'], 'exception');
     expect(e['name'], 'StateError');
-    expect(e['props']['message'], 'Bad state: login failed for <email>, account <number>');
+    expect(e['props']['message'], 'Bad state: login failed for <email>, account <num>');
     expect(e['props']['fatal'], '1');
     expect(utf8.encode(e['stack'] as String).length, lessThanOrEqualTo(16 * 1024));
   });
