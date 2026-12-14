@@ -60,8 +60,8 @@ Events are queued on the device and sent in batches: every 30 seconds, as soon a
 to the background. If the device storage cannot be used (e.g. blocked in the browser), events are kept in memory for
 the launch instead. Each request also carries the device time at sending (`sent`), so adnek corrects the event times
 of devices whose clock is wrong.
-Unlike the Android and iOS SDKs it does not send as soon as the network returns (that needs a native plugin); the
-next 30-second send or app start picks the queue up.
+Platform note: unlike the Android, iOS and React Native SDKs it does not send as soon as the network returns (that
+needs a native plugin, which comes later); the next 30-second send or app start picks the queue up.
 
 ## Screens
 
