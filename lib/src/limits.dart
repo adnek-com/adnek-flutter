@@ -87,3 +87,23 @@ bool isCurrency(String s) => _currency.hasMatch(s);
 
 /// A finite number for JSON (jsonEncode throws on NaN and infinity), else null.
 num? finite(num? v) => v != null && v.isFinite ? v : null;
+
+/// Whether [key] is a valid prop key (`[A-Za-z0-9_.-]{1,64}`).
+bool isPropKey(String key) => _propKey.hasMatch(key);
+
+/// [url] without an `adnek_xd` query parameter and, with [vid], with `adnek_xd=<vid>.<unix seconds in base 36>`: the
+/// web tracker's cross-domain hand-off, which it accepts for 2 minutes. A URL that is not http(s) comes back as is.
+String crossDomainUrl(String url, String? vid, DateTime now) {
+  final colon = url.indexOf(':');
+  final scheme = colon < 0 ? '' : url.substring(0, colon).toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return url;
+  final hash = url.indexOf('#');
+  final base = hash < 0 ? url : url.substring(0, hash);
+  final fragment = hash < 0 ? '' : url.substring(hash);
+  final q = base.indexOf('?');
+  final params = [
+    if (q >= 0) ...base.substring(q + 1).split('&').where((p) => p.isNotEmpty && p.split('=').first != 'adnek_xd'),
+    if (vid != null) 'adnek_xd=$vid.${(now.millisecondsSinceEpoch ~/ 1000).toRadixString(36)}',
+  ];
+  return (q < 0 ? base : base.substring(0, q)) + (params.isEmpty ? '' : '?${params.join('&')}') + fragment;
+}

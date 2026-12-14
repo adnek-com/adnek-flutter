@@ -112,6 +112,23 @@ Event names have 1–200 characters. Props: up to 30, keys `[A-Za-z0-9_.-]{1,64}
 characters; invalid props are dropped. Never put personal data (e-mail addresses, names) into names or props.
 A call that breaks a rule (empty name, negative price, …) is dropped and logged, so it never fails a batch.
 
+**Custom dimensions.** `Adnek.instance.setDimension('plan', 'pro')` adds the prop `plan=pro` to every event from then
+on (screens, events, installs …), `setDimension('plan', null)` removes it. Name the key in adnek under Settings ›
+Custom dimensions: scope *action* reports each event's value, scope *visit* the visit's first value. Same key rules
+as props; held in memory only, so set it again at each app start; an event's own props win.
+
+## Web views
+
+To continue the app's visitor on your website in a web view (one visitor, not two), load the page through
+`webViewUrl`. It adds `adnek_xd=<install id>.<time>`, the hand-off of adnek's cross-domain linking:
+
+```dart
+controller.loadRequest(Adnek.instance.webViewUrl(Uri.parse('https://shop.example.com/help'))); // webview_flutter
+```
+
+Only with consent (`setConsent(true)`); otherwise the URL comes back unchanged. The id is valid for 2 minutes, so
+call it right before loading. The page needs the tracker with `data-cross-domain` and the visitor's consent there.
+
 ## Ecommerce
 
 Amounts are in the site currency.

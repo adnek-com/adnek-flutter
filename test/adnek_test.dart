@@ -492,6 +492,35 @@ void main() {
     expect(sent.single['url'], 'app://com.example.shop/home');
   });
 
+  test('a dimension goes with every later event until cleared; own props win', () async {
+    final a = await start();
+    a
+      ..setDimension('plan', ' pro ')
+      ..setDimension('bad key', 'x')
+      ..trackScreen('Home')
+      ..trackEvent('signup', props: {'plan': 'trial'})
+      ..trackEvent('many', props: {for (var i = 1; i <= 30; i++) 'k$i': i})
+      ..setDimension('plan', null)
+      ..trackEvent('after');
+    await a.flush();
+    expect(sent[0]['props'], {'plan': 'pro'});
+    expect(sent[1]['props'], {'plan': 'trial'});
+    expect((sent[2]['props'] as Map).containsKey('plan'), isFalse); // at most 30 props
+    expect(sent[3].containsKey('props'), isFalse);
+  });
+
+  test('webViewUrl carries the consented id only', () async {
+    final a = await start();
+    final page = Uri.parse('https://shop.example/a?x=a%20b&adnek_xd=old#top');
+    expect(a.webViewUrl(page).toString(), 'https://shop.example/a?x=a%20b#top');
+    a.setConsent(true);
+    final seconds = (clock.millisecondsSinceEpoch ~/ 1000).toRadixString(36);
+    expect(a.webViewUrl(page).toString(), 'https://shop.example/a?x=a%20b&adnek_xd=${a.visitorId}.$seconds#top');
+    expect(a.webViewUrl(Uri.parse('mailto:a@example.com')).toString(), 'mailto:a@example.com');
+    a.setOptOut(true);
+    expect(a.webViewUrl(Uri.parse('https://shop.example/')).toString(), 'https://shop.example/');
+  });
+
   test('default app id: the page host on the web, else the package name; the user agent always has " ("', () {
     expect(AppContext.defaultAppId('com.example.shop', web: false), 'com.example.shop');
     expect(AppContext.defaultAppId('my_app', web: true, host: 'shop.example.com'), 'shop.example.com');

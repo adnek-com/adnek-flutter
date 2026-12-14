@@ -97,6 +97,7 @@ class Adnek with WidgetsBindingObserver {
   String? _userId;
   String _screenUrl = '';
   String? _campaign; // query of the last deep link, for the next screen view
+  final _dimensions = <String, String>{}; // props added to every event (setDimension)
 
   /// Loads stored state and starts sending. [init] calls it.
   @visibleForTesting
@@ -222,6 +223,28 @@ class Adnek with WidgetsBindingObserver {
     final id = userId?.trim();
     _userId = id == null || id.isEmpty ? null : clip(id, maxUserId);
   });
+
+  /// A custom dimension: every event queued after this call carries the prop [key] = [value] (at most 256
+  /// characters) until it is set again, or removed with `null`. Name the key in adnek under Settings › Custom
+  /// dimensions: scope *action* reports each event's value, scope *visit* the visit's first value. [key]:
+  /// `[A-Za-z0-9_.-]{1,64}`. Held in memory only; an event's own props win over a dimension with the same key, and
+  /// an event carries at most 30 props.
+  void setDimension(String key, String? value) {
+    if (!isPropKey(key)) return _warn('setDimension needs a key of 1-64 letters, digits, _ . or -');
+    final v = value?.trim();
+    _whenReady(() => v == null || v.isEmpty ? _dimensions.remove(key) : _dimensions[key] = clip(v, maxPropValue));
+  }
+
+  /// [url] for a web page in a web view, with the app's visitor id in the parameter `adnek_xd`, so the page's adnek
+  /// tracker continues this visitor (the web tracker's cross-domain hand-off). Only with [setConsent]: otherwise,
+  /// after [setOptOut], before [init] has completed or for a URL that is not http(s), [url] comes back without the
+  /// parameter. The id is valid for 2 minutes, so call this right before loading the page; the page needs
+  /// `data-cross-domain` and the visitor's consent there too.
+  Uri webViewUrl(Uri url) {
+    final s = url.toString();
+    final out = crossDomainUrl(s, _ready && !_optOut ? _installId : null, _now());
+    return out == s ? url : Uri.parse(out);
+  }
 
   // --- tracking ---
 
@@ -483,6 +506,13 @@ class Adnek with WidgetsBindingObserver {
 
   Map<String, Object?> _event(String type, Map<String, Object?> fields, int ts) {
     final f = fields..removeWhere((_, v) => v == null);
+    if (_dimensions.isNotEmpty) {
+      final props = <String, Object?>{...?f['props'] as Map<String, Object?>?}; // an event's own props win
+      for (final d in _dimensions.entries) {
+        if (props.length < maxProps) props.putIfAbsent(d.key, () => d.value);
+      }
+      f['props'] = props;
+    }
     final ctx = _ctx!;
     final consent = _installId != null;
     return {
