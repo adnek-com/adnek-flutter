@@ -60,6 +60,8 @@ Events are queued on the device and sent in batches: every 30 seconds, as soon a
 to the background. If the device storage cannot be used (e.g. blocked in the browser), events are kept in memory for
 the launch instead. Each request also carries the device time at sending (`sent`), so adnek corrects the event times
 of devices whose clock is wrong.
+Unlike the Android and iOS SDKs it does not send as soon as the network returns (that needs a native plugin); the
+next 30-second send or app start picks the queue up.
 
 ## Screens
 
@@ -192,6 +194,8 @@ try {
 handlers keep running, so it works next to other crash reporters. Fatal errors are sent at once (unless the server
 asked the SDK to wait). At most 5 errors per type and minute are reported, and an error raised while reporting an
 error is not reported, so a failing error path cannot flood adnek.
+Platform note: only Dart errors are captured. Native crashes (Java/Kotlin, Objective-C/Swift, signals) need a native
+plugin; the Android and iOS SDKs capture them.
 
 Errors from your own zones can be reported with `runZonedGuarded`:
 
@@ -242,6 +246,8 @@ In shared_preferences (`adnek.*` keys):
 App version and build, platform, OS and version, device model, device type (mobile, tablet, desktop, tv), logical
 screen size, locale, SDK version, the client time, and a user agent of the form
 `adnek-flutter/0.1.0 (Android 15; Pixel 8) com.example.app/1.2.0` (on the web the browser's own).
+Platform note: the network type (`app.network_type`: wifi, cellular, …), which the Android, iOS and React Native
+SDKs send, is missing here: reading it needs a native plugin, which comes later.
 
 ## Troubleshooting
 
