@@ -17,7 +17,9 @@ Until the package is on pub.dev, use the Git repository:
 ```yaml
 dependencies:
   adnek_flutter:
-    git: https://github.com/adnek-com/adnek-flutter
+    git:
+      url: https://github.com/adnek-com/adnek-flutter
+      ref: v0.1.1
 ```
 
 In adnek, add a site with the **App** profile and list your app id (iOS bundle id, Android package name) as its
@@ -245,7 +247,7 @@ In shared_preferences (`adnek.*` keys):
 
 App version and build, platform, OS and version, device model, device type (mobile, tablet, desktop, tv), logical
 screen size, locale, SDK version, the client time, and a user agent of the form
-`adnek-flutter/0.1.0 (Android 15; Pixel 8) com.example.app/1.2.0` (on the web the browser's own).
+`adnek-flutter/0.1.1 (Android 15; Pixel 8) com.example.app/1.2.0` (on the web the browser's own).
 Platform note: the network type (`app.network_type`: wifi, cellular, …), which the Android, iOS and React Native
 SDKs send, is missing here: reading it needs a native plugin, which comes later.
 

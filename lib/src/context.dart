@@ -5,7 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'limits.dart';
 
 /// Version of this SDK (kept equal to pubspec.yaml by a test).
-const sdkVersion = '0.1.0';
+const sdkVersion = '0.1.1';
 
 /// What the SDK reports about the app and the device: no identifiers, nothing that fingerprints a device beyond what
 /// a browser user agent carries.
@@ -44,7 +44,7 @@ class AppContext {
       if (v.isNotEmpty) k: clip(v, max),
   };
 
-  /// `adnek-flutter/0.1.0 (Android 15; Pixel 8) com.example.app/1.2.0`, printable ASCII only. Always has ` (`: the
+  /// `adnek-flutter/0.1.1 (Android 15; Pixel 8) com.example.app/1.2.0`, printable ASCII only. Always has ` (`: the
   /// collector's bot check reads only the part before it.
   String get userAgent {
     String a(String s) => s.replaceAll(RegExp(r'[^\x20-\x7E]'), '').replaceAll(RegExp('[()]'), '').trim();

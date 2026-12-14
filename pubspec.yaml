@@ -1,6 +1,6 @@
 name: adnek_flutter
 description: Privacy-first app analytics for Flutter. Screens, events, ecommerce and crash reports for adnek, cookieless by default.
-version: 0.1.0
+version: 0.1.1
 homepage: https://adnek.com
 repository: https://github.com/adnek-com/adnek-flutter
 issue_tracker: https://github.com/adnek-com/adnek-flutter/issues

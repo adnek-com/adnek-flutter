@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-14)
 
 - `dryRun` writes nothing to storage (no version marker, install id or opt-out).
 - `setDimension(key, value)`: a custom dimension added as a prop to every later event (`null` removes it).
